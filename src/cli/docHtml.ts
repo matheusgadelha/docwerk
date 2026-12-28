@@ -54,6 +54,9 @@ export function blockToHtml(block: DocBlock, authoring = true): string {
     }
     case 'toc':
       return `<nav data-toc${attr('data-title', block.title)}${id}></nav>`;
+    case 'bibliography': {
+      return `<section data-bibliography${attr('data-title', block.title)}${id}></section>`;
+    }
     case 'divider':
       return `<hr${id}>`;
   }
@@ -83,8 +86,11 @@ ${scope}<!--
 
   Blocks: h1–h4, p, ul/ol with li, blockquote, div[data-callout], pre with code,
   div[data-math="tex"], table (th/td + data-caption/data-label), nav[data-toc],
-  hr, and figure (figcaption, data-caption/data-label/data-width, optional
-  <script type="application/json" data-figure-json> with the figure canvas).
+  section[data-bibliography], hr, and figure (figcaption, data-caption/
+  data-label/data-width, optional <script type="application/json"
+  data-figure-json> with the figure canvas). Inline: strong/em/code/a/br/
+  sup/s/sub, a[data-ref] cross-references, span[data-cite] citations and
+  sup[data-footnote] footnotes.
 -->
 </head>
 <body>
@@ -206,6 +212,8 @@ export function parseDocHtml(html: string): { scope: string[] | null; blocks: Pa
       blocks.push(make({ ...(parseFigure(child) as object) }, existingId));
     } else if (tag === 'nav' && child.hasAttribute('data-toc')) {
       blocks.push(make({ type: 'toc', title: child.getAttribute('data-title') ?? 'Contents' }, existingId));
+    } else if ((tag === 'section' || tag === 'div') && child.hasAttribute('data-bibliography')) {
+      blocks.push(make({ type: 'bibliography', title: child.getAttribute('data-title') ?? 'References' }, existingId));
     } else if (tag === 'hr') {
       blocks.push(make({ type: 'divider' }, existingId));
     } else if (tag === 'main' || tag === 'script' || tag === 'style') {
@@ -215,4 +223,132 @@ export function parseDocHtml(html: string): { scope: string[] | null; blocks: Pa
     }
   }
   return { scope, blocks, warnings };
+}
+
+import { bibliographyEntries, citationEntryText, citationLabel } from '@shared/docCitations.js';
+import { referenceLabel, numberDoc } from '@shared/docRefs.js';
+import { figureToSvg } from '@shared/docFigures.js';
+
+function resolvedInline(html: string, doc: Doc): string {
+  return html
+    .replace(/<a\b([^>]*?)data-ref="([^"]+)"([^>]*)>[\s\S]*?<\/a>/gi, (_match, _before: string, ref: string) => {
+      const label = referenceLabel(doc, ref);
+      return label ? `<a class="ref" href="#block-${esc(ref)}">${esc(label)}</a>` : `<span class="unresolved-ref">[${esc(ref)}?]</span>`;
+    })
+    .replace(/<span\b([^>]*?)data-cite="([^"]+)"([^>]*)>[\s\S]*?<\/span>/gi, (_match, _before: string, key: string) => {
+      const label = citationLabel(doc, key);
+      return label ? `<span class="citation" data-cite="${esc(key)}">${esc(label)}</span>` : `<span class="unresolved-citation">[${esc(key)}?]</span>`;
+    });
+}
+
+export interface StaticHtmlOptions {
+  themeCss: string;
+  /** Resolve a document-relative image path to a data: URI for embedded figures. */
+  resolveImage?: (src: string) => string | undefined;
+}
+
+/** Standalone reflowable HTML export (theme inlined, references resolved). */
+export function docToStaticHtml(doc: Doc, options: StaticHtmlOptions): string {
+  const numbering = numberDoc(doc);
+  let footnoteCount = 0;
+  const footnotes: string[] = [];
+  const inline = (html: string): string => {
+    let result = resolvedInline(html, doc);
+    result = result.replace(/<sup\b[^>]*data-footnote="([^"]*)"[^>]*>([\s\S]*?)<\/sup>/gi, (_match, note: string) => {
+      footnoteCount += 1;
+      footnotes.push(note);
+      return `<sup class="footnote-ref" id="fnref-${footnoteCount}"><a href="#fn-${footnoteCount}">[${footnoteCount}]</a></sup>`;
+    });
+    return result;
+  };
+  const idAttr = (id: string): string => ` id="block-${esc(id)}" data-block-id="${esc(id)}"`;
+  const body: string[] = [];
+  for (const block of doc.blocks) {
+    switch (block.type) {
+      case 'heading': {
+        const entry = numbering.headings.get(block.id);
+        body.push(`<h${block.level}${idAttr(block.id)}>${entry ? `<span class="heading-number">${esc(entry.number)}</span> ` : ''}${inline(block.html)}</h${block.level}>`);
+        break;
+      }
+      case 'paragraph':
+        body.push(`<p${idAttr(block.id)}>${inline(block.html)}</p>`);
+        break;
+      case 'list': {
+        const tag = block.ordered ? 'ol' : 'ul';
+        body.push(`<${tag}${idAttr(block.id)} class="doc-list">${block.items.map((item) => `<li>${inline(item)}</li>`).join('')}</${tag}>`);
+        break;
+      }
+      case 'quote':
+        body.push(`<blockquote${idAttr(block.id)}>${inline(block.html)}</blockquote>`);
+        break;
+      case 'callout':
+        body.push(`<div${idAttr(block.id)} class="callout callout-${esc(block.variant)}"><div class="callout-label">${esc(block.variant)}</div><div>${inline(block.html)}</div></div>`);
+        break;
+      case 'code':
+        body.push(`<figure${idAttr(block.id)} class="code-block"><pre><code>${esc(block.code)}</code></pre>${block.caption ? `<figcaption>${esc(block.caption)}</figcaption>` : ''}</figure>`);
+        break;
+      case 'math':
+        body.push(`<div${idAttr(block.id)} class="math-block"><code>${esc(block.tex)}</code></div>`);
+        break;
+      case 'table': {
+        const label = numbering.labels.get(block.label ?? '')?.text ?? '';
+        body.push(`<figure${idAttr(block.id)} class="table-figure"><table><thead><tr>${block.header.map((cell) => `<th>${esc(cell)}</th>`).join('')}</tr></thead><tbody>${block.rows.map((row) => `<tr>${row.map((cell) => `<td>${esc(cell)}</td>`).join('')}</tr>`).join('')}</tbody></table>${block.caption ? `<figcaption>${label ? `${esc(label)}. ` : ''}${esc(block.caption)}</figcaption>` : ''}</figure>`);
+        break;
+      }
+      case 'figure': {
+        const svg = figureToSvg(block.canvas, { resolveImage: options.resolveImage });
+        const label = numbering.labels.get(block.label ?? '')?.text ?? '';
+        body.push(`<figure${idAttr(block.id)} class="figure-block"><div class="figure-svg">${svg}</div>${block.caption ? `<figcaption>${label ? `${esc(label)}. ` : ''}${esc(block.caption)}</figcaption>` : ''}</figure>`);
+        break;
+      }
+      case 'toc': {
+        const rows = [...numbering.headings.values()].map((heading) =>
+          `<li class="toc-level-${heading.level}"><a href="#block-${esc(heading.blockId)}">${esc(heading.number)} &nbsp; ${esc(heading.title || '(untitled)')}</a></li>`).join('');
+        body.push(`<nav${idAttr(block.id)} class="toc"><div class="toc-title">${esc(block.title)}</div><ol>${rows}</ol></nav>`);
+        break;
+      }
+      case 'bibliography': {
+        const entries = bibliographyEntries(doc).map(({ entry }) =>
+          `<p class="bibliography-entry" id="cite-${esc(entry.id)}">${esc(citationEntryText(entry))}</p>`).join('');
+        body.push(`<section${idAttr(block.id)} class="bibliography"><h2>${esc(block.title)}</h2>${entries || '<p class="bibliography-empty">No references.</p>'}</section>`);
+        break;
+      }
+      case 'divider':
+        body.push(`<hr${idAttr(block.id)} class="doc-divider">`);
+        break;
+    }
+  }
+  const notes = footnotes.length
+    ? `<section class="footnotes"><h2>Notes</h2><ol>${footnotes.map((note, index) => `<li id="fn-${index + 1}">${esc(note)} <a href="#fnref-${index + 1}">↩</a></li>`).join('')}</ol></section>`
+    : '';
+  const page = doc.page;
+  const pageRules = `#doc-page { max-width: ${typeof page.size === 'string' ? (page.size === 'a4' ? 794 : 816) : page.size.w}px; margin: 0 auto; padding: 48px 24px; }`;
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(doc.title)}</title>
+<style>
+${options.themeCss}
+${pageRules}
+.doc-sheet, .doc { background: transparent; }
+.doc { max-width: inherit; margin: 0 auto; padding: 0; }
+@media print { .doc { padding: 0; } }
+.toc a { text-decoration: none; }
+.footnote-ref a { text-decoration: none; }
+.unresolved-ref, .unresolved-citation { color: #b91c1c; }
+.figure-svg svg { width: 100%; height: auto; display: block; }
+</style>
+</head>
+<body>
+<main id="doc-page" class="doc-page doc" data-doc-title="${esc(doc.title)}">
+<div class="doc">
+${body.join('\n')}
+${notes}
+</div>
+</main>
+</body>
+</html>
+`;
 }

@@ -13,7 +13,8 @@ hand-edit `doc.json`; use the `doc-agent` CLI from this folder.
 
     doc-agent context .                 # outline, blocks with ids/sections/excerpts, open comments
     doc-agent context . --block <id>    # one block in detail
-    doc-agent comments . --unresolved   # comments people left on blocks
+    doc-agent comments . --unresolved   # comments people left on blocks (inline quotes included)
+    doc-agent bibliography .            # references and which keys are cited
 
 Block ids look like `blk-…`. Headings have computed section numbers (1, 1.1,
 1.2, …). Figures and tables can carry labels such as `fig:pipeline`; inline
@@ -43,6 +44,7 @@ Semantic elements map to blocks:
 - `<div data-math="tex"></div>` → math block
 - `<table data-caption="…" data-label="tab:…">` with `thead th` and `tbody td`
 - `<nav data-toc data-title="Contents"></nav>` → table of contents
+- `<section data-bibliography data-title="References"></section>` → bibliography
 - `<hr>` → divider
 - `<figure data-label="fig:…" data-width="column|wide" data-caption="…">` with
   a `<figcaption>` and either an `<img>` or a
@@ -52,9 +54,21 @@ Semantic elements map to blocks:
   `web` — edit them by editing the JSON or in DocWerk's figure editor.
 
 Inline HTML in paragraphs/headings/lists is limited to
-`strong, em, code, a, br, sup, sub, s`. Use `<a href="#ref:fig:pipeline"
-data-ref="fig:pipeline">Figure 1</a>` for cross-references (numbers are
-resolved automatically).
+`strong, em, code, a, br, sup, sub, s`, plus two DocWerk annotations:
+
+- Cross-references: `<a href="#ref:fig:pipeline" data-ref="fig:pipeline">Figure 1</a>`
+  (the label and number are resolved automatically).
+- Citations: `<span data-cite="smith2024">(Smith, 2024)</span>`, resolved
+  against the document bibliography (`doc-agent bibliography .`). Add entries
+  with `doc-agent bibliography . --add '{"id":"smith2024","authors":["Jane Smith"],"title":"…","year":"2024"}'`.
+- Footnotes: `<sup data-footnote="Full footnote text.">[1]</sup>`; DocWerk
+  numbers them in order and places them at the foot of the page that carries
+  the reference.
+
+DocWerk lays the document out into exact pages (page numbers, TOC page numbers
+and per-page footnotes) in its Pages view, and exports the same layout to PDF
+and standalone HTML. DOCX export converts headings, lists, tables, figures
+(SVG), footnotes, citations and bibliography to Word.
 
 ## 3. Check
 
@@ -64,3 +78,9 @@ Reports schema errors, duplicate block ids/labels and unresolved references.
 Render/open the document in DocWerk to check layout; comments are the task
 list. After acting on a comment, reply to it (`doc-agent comments . --add
 "done: …" --reply <commentId>`) and resolve it (`--resolve <commentId>`).
+Inline comments carry a `range: { quote, start, end }`; add one from the CLI
+with `--quote "<text>"` on `comments --add --block <id>`.
+
+To export the finished document:
+
+    doc-agent export . --html report.html --docx report.docx

@@ -14,51 +14,92 @@ import {
   type QuoteBlock,
   type TableBlock,
   type TocBlock,
+  type BibliographyBlock,
 } from '@shared/doc.js';
-import { numberDoc, referenceLabel } from '@shared/docRefs.js';
+import { numberDoc, referenceLabel, type HeadingEntry } from '@shared/docRefs.js';
+import { bibliographyEntries, citationEntryText, citationLabel } from '@shared/docCitations.js';
 import { COMMENT_ICON, PLUS_ICON } from '../editor/icons.js';
 import { renderFigure } from './figure.js';
 import {
   caretAtStart,
+  caretOffsetInHost,
+  deleteInlineRange,
   placeCaret,
+  placeCaretAtTextOffset,
   readHostHtml,
   sanitizeInlineHtml,
   splitHostAtCaret,
+  splitInlineHtmlAtOffset,
 } from './text.js';
 import type { DocViewContext, FocusRequest } from './context.js';
 
-function wrapperFor(block: DocBlock, ctx: DocViewContext): HTMLElement {
+/** A partial render of a block placed on one page by the paginator. */
+export interface FragmentSpec {
+  /** 0-based page-fragment index for this block. */
+  index: number;
+  /** Number of fragments this block was split into. */
+  total: number;
+  /** Prose fragment HTML (heading/paragraph/quote/callout). */
+  html?: string;
+  /** List item subset, each with its global item index. */
+  items?: Array<{ index: number; html: string }>;
+  /** Table body row indices on this page; header renders on the first fragment. */
+  rowIndices?: number[];
+  /** Code lines on this page. */
+  lines?: string;
+  /** TOC entries on this page. */
+  tocEntries?: HeadingEntry[];
+  /** Bibliography entries on this page. */
+  bibEntries?: Array<{ entry: Doc['bibliography'][number]; cited: boolean }>;
+}
+
+export interface BlockRenderOptions {
+  fragment?: FragmentSpec;
+  /** Heading block id -> 1-based page number, for TOC entries. */
+  pageNumbers?: Map<string, number>;
+}
+
+function escapeAttr(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
+
+function wrapperFor(block: DocBlock, ctx: DocViewContext, fragment?: FragmentSpec): HTMLElement {
   const wrapper = document.createElement('div');
   wrapper.className = `block block-${block.type}`;
   wrapper.dataset.blockId = block.id;
+  wrapper.id = `block-${block.id}`;
+  const fragmentIndex = fragment?.index ?? 0;
+  if (fragment) wrapper.dataset.fragmentIndex = String(fragment.index);
 
-  const gutter = document.createElement('div');
-  gutter.className = 'block-gutter';
-  const add = document.createElement('button');
-  add.type = 'button';
-  add.className = 'block-gutter-button';
-  add.title = 'Insert paragraph below';
-  add.setAttribute('aria-label', 'Insert paragraph below');
-  add.innerHTML = PLUS_ICON;
-  add.addEventListener('click', (event) => {
-    event.stopPropagation();
-    const next = parseDocBlock({ id: makeBlockId(), type: 'paragraph', html: '' });
-    ctx.transact((doc) => insertAfter(doc, block.id, next), { focus: { blockId: next.id, where: 'start' } });
-  });
-  const commentButton = document.createElement('button');
-  commentButton.type = 'button';
-  commentButton.className = `block-gutter-button block-comment-button${block.comments?.length ? ' has-comments' : ''}`;
-  const open = block.comments?.filter((comment) => !comment.parentId && !comment.resolved).length ?? 0;
-  commentButton.title = open > 0 ? `${open} open comment${open === 1 ? '' : 's'}` : 'Add a comment';
-  commentButton.setAttribute('aria-label', commentButton.title);
-  commentButton.innerHTML = `${COMMENT_ICON}${open > 0 ? `<span class="comment-count">${open}</span>` : ''}`;
-  commentButton.addEventListener('click', (event) => {
-    event.stopPropagation();
-    ctx.openComments(block.id, commentButton.getBoundingClientRect());
-  });
-  if (block.comments?.length) gutter.classList.add('has-comments');
-  gutter.append(add, commentButton);
-  wrapper.append(gutter);
+  if (fragmentIndex === 0) {
+    const gutter = document.createElement('div');
+    gutter.className = 'block-gutter';
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'block-gutter-button';
+    add.title = 'Insert paragraph below';
+    add.setAttribute('aria-label', 'Insert paragraph below');
+    add.innerHTML = PLUS_ICON;
+    add.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const next = parseDocBlock({ id: makeBlockId(), type: 'paragraph', html: '' });
+      ctx.transact((doc) => insertAfter(doc, block.id, next), { focus: { blockId: next.id, where: 'start' } });
+    });
+    const commentButton = document.createElement('button');
+    commentButton.type = 'button';
+    commentButton.className = `block-gutter-button block-comment-button${block.comments?.length ? ' has-comments' : ''}`;
+    const open = block.comments?.filter((comment) => !comment.parentId && !comment.resolved).length ?? 0;
+    commentButton.title = open > 0 ? `${open} open comment${open === 1 ? '' : 's'}` : 'Add a comment';
+    commentButton.setAttribute('aria-label', commentButton.title);
+    commentButton.innerHTML = `${COMMENT_ICON}${open > 0 ? `<span class="comment-count">${open}</span>` : ''}`;
+    commentButton.addEventListener('click', (event) => {
+      event.stopPropagation();
+      ctx.openComments(block.id, commentButton.getBoundingClientRect());
+    });
+    if (block.comments?.length) gutter.classList.add('has-comments');
+    gutter.append(add, commentButton);
+    wrapper.append(gutter);
+  }
   wrapper.addEventListener('mousedown', () => ctx.selectBlock(block.id));
   return wrapper;
 }
@@ -77,12 +118,63 @@ function findBlock<T extends DocBlock>(doc: Doc, id: string): T | null {
   return (doc.blocks.find((block) => block.id === id) as T | undefined) ?? null;
 }
 
+// --- fragment gathering (pages mode) ---------------------------------------
+
+function inlineFragmentHosts(blockId: string): HTMLElement[] {
+  return [...document.querySelectorAll<HTMLElement>(`[data-frag-block="${CSS.escape(blockId)}"][data-frag-kind="inline"]`)]
+    .sort((a, b) => Number(a.dataset.fragIndex) - Number(b.dataset.fragIndex));
+}
+
+export function gatherInlineFragments(blockId: string): string {
+  const hosts = inlineFragmentHosts(blockId);
+  const joined = hosts.map((host) => sanitizeInlineHtml(host.innerHTML, { preserveWhitespace: true })).join('');
+  return sanitizeInlineHtml(joined);
+}
+
+function listItemHosts(blockId: string): HTMLElement[] {
+  return [...document.querySelectorAll<HTMLElement>(`[data-frag-block="${CSS.escape(blockId)}"][data-frag-kind="list-item"]`)];
+}
+
+export function gatherListFragments(blockId: string): string[] {
+  return listItemHosts(blockId).map((host) => sanitizeInlineHtml(host.innerHTML, { preserveWhitespace: true }));
+}
+
+function codeFragments(blockId: string): HTMLTextAreaElement[] {
+  return [...document.querySelectorAll<HTMLTextAreaElement>(`textarea[data-frag-block="${CSS.escape(blockId)}"][data-frag-kind="code"]`)]
+    .sort((a, b) => Number(a.dataset.fragIndex) - Number(b.dataset.fragIndex));
+}
+
+function gatherCodeFragments(blockId: string): string {
+  return codeFragments(blockId).map((area) => area.value).join('\n');
+}
+
+function globalInlineOffset(blockId: string, host: HTMLElement): number {
+  let total = 0;
+  for (const candidate of inlineFragmentHosts(blockId)) {
+    if (candidate === host) return total + (caretOffsetInHost(host) ?? 0);
+    total += candidate.textContent?.length ?? 0;
+  }
+  return caretOffsetInHost(host) ?? 0;
+}
+
+function insertBlockAfterBlock(ctx: DocViewContext, blockId: string, next: DocBlock, beforeHtml: string): void {
+  ctx.transact((draft) => {
+    const current = draft.blocks.find((candidate) => candidate.id === blockId);
+    const editable = current as { html?: string } | null;
+    if (editable && typeof editable.html === 'string') editable.html = beforeHtml;
+    insertAfter(draft, blockId, next);
+  }, { focus: { blockId: next.id, where: 'start' } });
+}
+
+// --- editable hosts --------------------------------------------------------
+
 interface EditableOptions {
   placeholder: string;
   onKeyDown?: (event: KeyboardEvent, host: HTMLElement) => boolean;
   /** Called after each input with the sanitized html; default replaces block.html. */
   onInput?: (html: string) => void;
   onBlur?: (host: HTMLElement) => void;
+  fragment?: { kind: string; index: number };
 }
 
 function bindEditable(host: HTMLElement, block: DocBlock, ctx: DocViewContext, options: EditableOptions): void {
@@ -90,6 +182,12 @@ function bindEditable(host: HTMLElement, block: DocBlock, ctx: DocViewContext, o
   host.contentEditable = 'true';
   host.spellcheck = true;
   host.dataset.placeholder = options.placeholder;
+  host.dataset.docEdit = 'true';
+  if (options.fragment) {
+    host.dataset.fragBlock = block.id;
+    host.dataset.fragIndex = String(options.fragment.index);
+    host.dataset.fragKind = options.fragment.kind;
+  }
   host.addEventListener('focus', () => {
     ctx.selectBlock(block.id);
     ctx.checkpoint();
@@ -105,7 +203,9 @@ function bindEditable(host: HTMLElement, block: DocBlock, ctx: DocViewContext, o
     if (options.onInput) options.onInput(readHostHtml(host));
   });
   host.addEventListener('blur', () => {
-    host.innerHTML = sanitizeInlineHtml(host.innerHTML);
+    if (!host.dataset.fragBlock) {
+      host.innerHTML = sanitizeInlineHtml(host.innerHTML);
+    }
     if (options.onBlur) options.onBlur(host);
   });
   host.addEventListener('keydown', (event) => {
@@ -114,16 +214,57 @@ function bindEditable(host: HTMLElement, block: DocBlock, ctx: DocViewContext, o
   });
 }
 
+/** Merge or remove the block when Backspace is pressed at the very start. */
+function backspaceAtBlockStart(block: DocBlock, ctx: DocViewContext): boolean {
+  const doc = ctx.doc;
+  const index = doc.blocks.findIndex((candidate) => candidate.id === block.id);
+  const previous = index > 0 ? doc.blocks[index - 1] : undefined;
+  if (block.type === 'heading') {
+    ctx.transact((draft) => {
+      const current = findBlock<HeadingBlock>(draft, block.id);
+      if (!current) return;
+      const replacement = parseDocBlock({ id: current.id, type: 'paragraph', html: current.html, ...(current.comments ? { comments: current.comments } : {}) });
+      draft.blocks.splice(index, 1, replacement);
+    }, { focus: { blockId: block.id, where: 'start' } });
+    return true;
+  }
+  const mergeable = previous && (previous.type === 'paragraph' || previous.type === 'heading' || previous.type === 'quote' || previous.type === 'callout');
+  if (mergeable && previous && (previous.type === 'paragraph' || previous.type === 'heading' || previous.type === 'quote' || previous.type === 'callout')) {
+    ctx.transact((draft) => {
+      const prev = findBlock<ParagraphBlock>(draft, previous.id);
+      const current = findBlock<HeadingBlock | ParagraphBlock | QuoteBlock | CalloutBlock>(draft, block.id);
+      if (!prev || !current || !('html' in current)) return;
+      prev.html = sanitizeInlineHtml(prev.html + (current as { html: string }).html);
+      draft.blocks.splice(index, 1);
+    }, { focus: { blockId: previous.id, where: 'end' } });
+    return true;
+  }
+  return false;
+}
+
 function bindProseKeys(
-  _host: HTMLElement,
   block: HeadingBlock | ParagraphBlock | QuoteBlock | CalloutBlock,
   ctx: DocViewContext,
+  fragmentMode: boolean,
 ): (event: KeyboardEvent, host: HTMLElement) => boolean {
   return (event, target) => {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      const { before, after } = splitHostAtCaret(target);
-      target.innerHTML = before;
+      let before: string;
+      let after: string;
+      if (fragmentMode) {
+        const current = findBlock<HeadingBlock | ParagraphBlock | QuoteBlock | CalloutBlock>(ctx.doc, block.id);
+        if (!current) return true;
+        const offset = globalInlineOffset(block.id, target);
+        const parts = splitInlineHtmlAtOffset(current.html, offset);
+        before = parts.before;
+        after = parts.after;
+      } else {
+        const parts = splitHostAtCaret(target);
+        before = parts.before;
+        after = parts.after;
+        target.innerHTML = before;
+      }
       let next: DocBlock;
       if (block.type === 'heading') {
         next = parseDocBlock({ id: makeBlockId(), type: 'paragraph', html: after });
@@ -134,11 +275,7 @@ function bindProseKeys(
       } else {
         next = parseDocBlock({ id: makeBlockId(), type: 'paragraph', html: after });
       }
-      ctx.transact((doc) => {
-        const current = findBlock<typeof block>(doc, block.id);
-        if (current) current.html = before;
-        insertAfter(doc, block.id, next);
-      }, { focus: { blockId: next.id, where: 'start' } });
+      insertBlockAfterBlock(ctx, block.id, next, before);
       return true;
     }
     if (event.key === 'Backspace' && !event.metaKey && !event.ctrlKey && !event.altKey) {
@@ -146,35 +283,28 @@ function bindProseKeys(
       const selection = window.getSelection();
       if (selection && !selection.isCollapsed) return false;
       event.preventDefault();
-      const doc = ctx.doc;
-      const index = doc.blocks.findIndex((candidate) => candidate.id === block.id);
-      const previous = index > 0 ? doc.blocks[index - 1] : undefined;
-      if (block.type === 'heading') {
-        ctx.transact((draft) => {
-          const current = findBlock<HeadingBlock>(draft, block.id);
-          if (!current) return;
-          const replacement = parseDocBlock({ id: current.id, type: 'paragraph', html: current.html, ...(current.comments ? { comments: current.comments } : {}) });
-          draft.blocks.splice(index, 1, replacement);
-        }, { focus: { blockId: block.id, where: 'start' } });
-        return true;
+      const current = findBlock<HeadingBlock | ParagraphBlock | QuoteBlock | CalloutBlock>(ctx.doc, block.id);
+      if (!current) return true;
+      if (fragmentMode) {
+        const offset = globalInlineOffset(block.id, target);
+        if (offset > 0) {
+          ctx.transact((draft) => {
+            const live = findBlock<HeadingBlock | ParagraphBlock | QuoteBlock | CalloutBlock>(draft, block.id);
+            if (live) (live as { html: string }).html = deleteInlineRange((live as { html: string }).html, offset - 1, offset);
+          }, { focus: { blockId: block.id, offset: offset - 1 } });
+          return true;
+        }
       }
-      const mergeable = previous && (previous.type === 'paragraph' || previous.type === 'heading' || previous.type === 'quote' || previous.type === 'callout');
-      if (mergeable && previous && (previous.type === 'paragraph' || previous.type === 'heading' || previous.type === 'quote' || previous.type === 'callout')) {
-        ctx.transact((draft) => {
-          const prev = findBlock<ParagraphBlock>(draft, previous.id);
-          const current = findBlock<typeof block>(draft, block.id);
-          if (!prev || !current) return;
-          prev.html = sanitizeInlineHtml(prev.html + current.html);
-          draft.blocks.splice(index, 1);
-        }, { focus: { blockId: previous.id, where: 'end' } });
-        return true;
-      }
-      if (!stripInline(target) && doc.blocks.length > 1) {
+      if (!stripInline(target) && ctx.doc.blocks.length > 1) {
+        const index = ctx.doc.blocks.findIndex((candidate) => candidate.id === block.id);
+        const previous = index > 0 ? ctx.doc.blocks[index - 1] : undefined;
         ctx.transact((draft) => {
           draft.blocks.splice(index, 1);
         }, { focus: previous ? { blockId: previous.id, where: 'end' } : undefined });
         return true;
       }
+      backspaceAtBlockStart(current, ctx);
+      return true;
     }
     return false;
   };
@@ -183,6 +313,8 @@ function bindProseKeys(
 function stripInline(host: HTMLElement): string {
   return sanitizeInlineHtml(host.innerHTML).replace(/<[^>]*>/g, '').trim();
 }
+
+// --- block renderers -------------------------------------------------------
 
 function renderHeading(block: HeadingBlock, ctx: DocViewContext, numbering: ReturnType<typeof numberDoc>): HTMLElement {
   const row = document.createElement('div');
@@ -195,80 +327,94 @@ function renderHeading(block: HeadingBlock, ctx: DocViewContext, numbering: Retu
   heading.innerHTML = block.html;
   bindEditable(heading, block, ctx, {
     placeholder: block.level === 1 ? 'Title' : 'Heading',
-    onInput: (html) => ctx.updateBlock({ ...block, html }, { render: false, history: false }),
-    onKeyDown: bindProseKeys(heading, block, ctx),
+    onInput: (html) => ctx.patchBlock(block.id, (current) => ({ ...current, html } as DocBlock), { render: false, history: false }),
+    onKeyDown: bindProseKeys(block, ctx, false),
   });
   row.append(numberEl, heading);
   return row;
 }
 
-function renderParagraph(block: ParagraphBlock, ctx: DocViewContext): HTMLElement {
+function renderParagraph(block: ParagraphBlock, ctx: DocViewContext, fragment?: FragmentSpec): HTMLElement {
   const p = document.createElement('p');
-  p.innerHTML = block.html;
+  p.innerHTML = fragment?.html ?? block.html;
   bindEditable(p, block, ctx, {
     placeholder: 'Write something…',
-    onKeyDown: bindProseKeys(p, block, ctx),
-    onInput: (html) => ctx.updateBlock({ ...block, html }, { render: false, history: false }),
+    fragment: fragment ? { kind: 'inline', index: fragment.index } : undefined,
+    onKeyDown: bindProseKeys(block, ctx, Boolean(fragment)),
+    onInput: (html) => {
+      if (fragment) {
+        ctx.patchBlock(block.id, (current) => ({ ...current, html: gatherInlineFragments(block.id) } as DocBlock), { render: false, history: false });
+      } else {
+        ctx.patchBlock(block.id, (current) => ({ ...current, html } as DocBlock), { render: false, history: false });
+      }
+      void html;
+    },
   });
   return p;
 }
 
-function renderQuote(block: QuoteBlock, ctx: DocViewContext): HTMLElement {
+function renderQuote(block: QuoteBlock, ctx: DocViewContext, fragment?: FragmentSpec): HTMLElement {
   const quote = document.createElement('blockquote');
-  quote.innerHTML = block.html;
+  quote.innerHTML = fragment?.html ?? block.html;
   bindEditable(quote, block, ctx, {
     placeholder: 'Quote',
-    onKeyDown: bindProseKeys(quote, block, ctx),
-    onInput: (html) => ctx.updateBlock({ ...block, html }, { render: false, history: false }),
+    fragment: fragment ? { kind: 'inline', index: fragment.index } : undefined,
+    onKeyDown: bindProseKeys(block, ctx, Boolean(fragment)),
+    onInput: () => {
+      ctx.patchBlock(block.id, (current) => ({ ...current, html: fragment ? gatherInlineFragments(block.id) : quote.innerHTML } as DocBlock), { render: false, history: false });
+    },
   });
   return quote;
 }
 
-function renderCallout(block: CalloutBlock, ctx: DocViewContext): HTMLElement {
+function renderCallout(block: CalloutBlock, ctx: DocViewContext, fragment?: FragmentSpec): HTMLElement {
   const box = document.createElement('div');
   box.className = `callout callout-${block.variant}`;
   const label = document.createElement('div');
   label.className = 'callout-label';
   label.textContent = block.variant === 'tip' ? 'Tip' : block.variant === 'warning' ? 'Warning' : 'Note';
   const body = document.createElement('div');
-  body.innerHTML = block.html;
+  body.innerHTML = fragment?.html ?? block.html;
   bindEditable(body, block, ctx, {
     placeholder: 'Callout text…',
-    onKeyDown: bindProseKeys(body, block, ctx),
-    onInput: (html) => ctx.updateBlock({ ...block, html }, { render: false, history: false }),
+    fragment: fragment ? { kind: 'inline', index: fragment.index } : undefined,
+    onKeyDown: bindProseKeys(block, ctx, Boolean(fragment)),
+    onInput: () => {
+      ctx.patchBlock(block.id, (current) => ({ ...current, html: fragment ? gatherInlineFragments(block.id) : sanitizeInlineHtml(body.innerHTML) } as DocBlock), { render: false, history: false });
+    },
   });
   box.append(label, body);
   return box;
 }
 
-function renderList(block: ListBlock, ctx: DocViewContext): HTMLElement {
+function renderList(block: ListBlock, ctx: DocViewContext, fragment?: FragmentSpec): HTMLElement {
   const list = document.createElement(block.ordered ? 'ol' : 'ul');
   list.className = 'doc-list';
-  block.items.forEach((itemHtml, index) => {
+  const items = fragment?.items ?? block.items.map((html, index) => ({ index, html }));
+  for (const item of items) {
     const li = document.createElement('li');
     const host = document.createElement('div');
     host.className = 'list-item-host';
-    host.innerHTML = itemHtml;
-    host.dataset.itemIndex = String(index);
+    host.innerHTML = item.html;
+    host.dataset.itemIndex = String(item.index);
     bindEditable(host, block, ctx, {
       placeholder: 'List item',
-      onInput: (html) => {
-        const items = [...block.items];
-        items[index] = html;
-        ctx.updateBlock({ ...block, items }, { render: false, history: false });
+      fragment: { kind: 'list-item', index: item.index },
+      onInput: () => {
+        ctx.patchBlock(block.id, (current) => ({ ...current, items: gatherListFragments(block.id) } as DocBlock), { render: false, history: false });
       },
       onKeyDown: (event, target) => {
         if (event.key === 'Enter' && !event.shiftKey) {
           event.preventDefault();
-          const { before, after } = splitHostAtCaret(target);
-          target.innerHTML = before;
-          const items = [...block.items];
-          items[index] = before;
-          items.splice(index + 1, 0, after);
-          ctx.transact((draft) => {
-            const current = findBlock<ListBlock>(draft, block.id);
-            if (current) current.items = items;
-          }, { focus: { blockId: block.id, item: index + 1, where: 'start' } });
+          const hosts = listItemHosts(block.id);
+          const position = hosts.indexOf(target as HTMLElement);
+          const all = gatherListFragments(block.id);
+          const at = position >= 0 ? position : item.index;
+          const parts = splitHostAtCaret(target);
+          target.innerHTML = parts.before;
+          all[at] = parts.before;
+          all.splice(at + 1, 0, parts.after);
+          ctx.patchBlock(block.id, (current) => ({ ...current, items: all } as DocBlock), { render: true, history: true, focus: { blockId: block.id, item: at + 1, where: 'start' } });
           return true;
         }
         if (event.key === 'Backspace' && !event.metaKey && !event.ctrlKey && !event.altKey) {
@@ -276,29 +422,29 @@ function renderList(block: ListBlock, ctx: DocViewContext): HTMLElement {
           const selection = window.getSelection();
           if (selection && !selection.isCollapsed) return false;
           event.preventDefault();
-          const items = [...block.items];
-          if (index > 0) {
-            items[index - 1] = sanitizeInlineHtml(items[index - 1]! + items[index]!);
-            items.splice(index, 1);
-            ctx.transact((draft) => {
-              const current = findBlock<ListBlock>(draft, block.id);
-              if (current) current.items = items;
-            }, { focus: { blockId: block.id, item: index - 1, where: 'end' } });
-          } else if (items.length > 1) {
-            const first = items.shift()!;
+          const hosts = listItemHosts(block.id);
+          const position = hosts.indexOf(target as HTMLElement);
+          const all = gatherListFragments(block.id);
+          const at = position >= 0 ? position : item.index;
+          if (at > 0) {
+            all[at - 1] = sanitizeInlineHtml(all[at - 1]! + all[at]!);
+            all.splice(at, 1);
+            ctx.patchBlock(block.id, (current) => ({ ...current, items: all } as DocBlock), { render: true, history: true, focus: { blockId: block.id, item: at - 1, where: 'end' } });
+          } else if (all.length > 1) {
+            const first = all.shift()!;
             const paragraph = parseDocBlock({ id: makeBlockId(), type: 'paragraph', html: first });
             ctx.transact((draft) => {
               const current = findBlock<ListBlock>(draft, block.id);
               if (!current) return;
-              current.items = items;
-              const at = draft.blocks.findIndex((candidate) => candidate.id === block.id);
-              insertAt(draft, at, paragraph);
+              current.items = all;
+              const atIndex = draft.blocks.findIndex((candidate) => candidate.id === block.id);
+              insertAt(draft, atIndex, paragraph);
             }, { focus: { blockId: paragraph.id, where: 'end' } });
           } else {
-            const paragraph = parseDocBlock({ id: block.id, type: 'paragraph', html: items[0] ?? '', ...(block.comments ? { comments: block.comments } : {}) });
+            const paragraph = parseDocBlock({ id: block.id, type: 'paragraph', html: all[0] ?? '', ...(block.comments ? { comments: block.comments } : {}) });
             ctx.transact((draft) => {
-              const at = draft.blocks.findIndex((candidate) => candidate.id === block.id);
-              if (at >= 0) draft.blocks.splice(at, 1, paragraph);
+              const atIndex = draft.blocks.findIndex((candidate) => candidate.id === block.id);
+              if (atIndex >= 0) draft.blocks.splice(atIndex, 1, paragraph);
             }, { focus: { blockId: block.id, where: 'start' } });
           }
           return true;
@@ -308,28 +454,33 @@ function renderList(block: ListBlock, ctx: DocViewContext): HTMLElement {
     });
     li.append(host);
     list.append(li);
-  });
+  }
   return list;
 }
 
-function renderTable(block: TableBlock, ctx: DocViewContext, numbering: ReturnType<typeof numberDoc>): HTMLElement {
+function renderTable(block: TableBlock, ctx: DocViewContext, numbering: ReturnType<typeof numberDoc>, fragment?: FragmentSpec): HTMLElement {
   const figure = document.createElement('figure');
   figure.className = 'table-figure';
   const table = document.createElement('table');
-  const thead = document.createElement('thead');
-  const headRow = document.createElement('tr');
-  block.header.forEach((value, col) => {
-    const th = document.createElement('th');
-    th.textContent = value;
-    th.dataset.row = '-1';
-    th.dataset.col = String(col);
-    bindCell(th, block, ctx, -1, col);
-    headRow.append(th);
-  });
-  thead.append(headRow);
-  table.append(thead);
+  const showHeader = !fragment || fragment.index === 0;
+  if (showHeader) {
+    const thead = document.createElement('thead');
+    const headRow = document.createElement('tr');
+    block.header.forEach((value, col) => {
+      const th = document.createElement('th');
+      th.textContent = value;
+      th.dataset.row = '-1';
+      th.dataset.col = String(col);
+      bindCell(th, block, ctx, -1, col);
+      headRow.append(th);
+    });
+    thead.append(headRow);
+    table.append(thead);
+  }
   const tbody = document.createElement('tbody');
-  block.rows.forEach((row, rowIndex) => {
+  const rowIndices = fragment?.rowIndices ?? block.rows.map((_, index) => index);
+  for (const rowIndex of rowIndices) {
+    const row = block.rows[rowIndex] ?? [];
     const tr = document.createElement('tr');
     row.forEach((value, col) => {
       const td = document.createElement('td');
@@ -340,32 +491,35 @@ function renderTable(block: TableBlock, ctx: DocViewContext, numbering: ReturnTy
       tr.append(td);
     });
     tbody.append(tr);
-  });
+  }
   table.append(tbody);
   figure.append(table);
 
-  const caption = document.createElement('figcaption');
-  caption.className = 'table-caption';
-  const number = numbering.labels.get(block.label ?? '')?.text ?? (block.label ? '' : tableText(ctx.doc, block.id));
-  if (number) {
-    const num = document.createElement('span');
-    num.className = 'caption-number';
-    num.textContent = `${number}. `;
-    caption.append(num);
+  const lastFragment = !fragment || fragment.index === fragment.total - 1;
+  if (lastFragment) {
+    const caption = document.createElement('figcaption');
+    caption.className = 'table-caption';
+    const label = numbering.labels.get(block.label ?? '')?.text ?? (block.label ? '' : tableText(ctx.doc, block.id));
+    if (label) {
+      const num = document.createElement('span');
+      num.className = 'caption-number';
+      num.textContent = `${label}. `;
+      caption.append(num);
+    }
+    const cap = document.createElement('span');
+    cap.className = 'doc-editable caption-edit';
+    cap.contentEditable = 'true';
+    cap.dataset.placeholder = 'Table caption';
+    cap.textContent = block.caption;
+    cap.addEventListener('focus', () => { ctx.selectBlock(block.id); ctx.checkpoint(); });
+    cap.addEventListener('input', () => ctx.patchBlock(block.id, (current) => ({ ...current, caption: cap.innerText.trim() } as DocBlock), { render: false, history: false }));
+    cap.addEventListener('blur', () => { cap.textContent = cap.innerText.trim(); });
+    cap.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') { event.preventDefault(); cap.blur(); }
+    });
+    caption.append(cap);
+    figure.append(caption);
   }
-  const cap = document.createElement('span');
-  cap.className = 'doc-editable caption-edit';
-  cap.contentEditable = 'true';
-  cap.dataset.placeholder = 'Table caption';
-  cap.textContent = block.caption;
-  cap.addEventListener('focus', () => { ctx.selectBlock(block.id); ctx.checkpoint(); });
-  cap.addEventListener('input', () => ctx.updateBlock({ ...block, caption: cap.innerText.trim() }, { render: false, history: false }));
-  cap.addEventListener('blur', () => { cap.textContent = cap.innerText.trim(); });
-  cap.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') { event.preventDefault(); cap.blur(); }
-  });
-  caption.append(cap);
-  figure.append(caption);
   return figure;
 }
 
@@ -382,12 +536,16 @@ function tableText(doc: Doc, blockId: string): string {
 function bindCell(cell: HTMLElement, block: TableBlock, ctx: DocViewContext, row: number, col: number): void {
   cell.contentEditable = 'true';
   cell.spellcheck = true;
+  cell.dataset.docEdit = 'true';
   cell.addEventListener('focus', () => { ctx.selectBlock(block.id); ctx.checkpoint(); });
   cell.addEventListener('input', () => {
     const value = cell.innerText.replace(/\n+/g, ' ').trim();
-    const header = block.header.map((entry, i) => (row === -1 && i === col ? value : entry));
-    const rows = block.rows.map((entries, r) => entries.map((entry, c) => (r === row && c === col ? value : entry)));
-    ctx.updateBlock({ ...block, header, rows }, { render: false, history: false });
+    ctx.patchBlock(block.id, (current) => {
+      if (current.type !== 'table') return current;
+      const header = current.header.map((entry, i) => (row === -1 && i === col ? value : entry));
+      const rows = current.rows.map((entries, r) => entries.map((entry, c) => (r === row && c === col ? value : entry)));
+      return { ...current, header, rows };
+    }, { render: false, history: false });
   });
   cell.addEventListener('blur', () => {
     cell.textContent = cell.innerText.replace(/\n+/g, ' ').trim();
@@ -406,29 +564,29 @@ function bindCell(cell: HTMLElement, block: TableBlock, ctx: DocViewContext, row
 }
 
 function moveTableCell(from: HTMLElement, block: TableBlock, ctx: DocViewContext, dRow: number, dCol: number): void {
-  const root = from.closest<HTMLElement>(`[data-block-id="${CSS.escape(block.id)}"]`);
+  const root = document.getElementById('doc-page');
   if (!root) return;
-  const cells = [...root.querySelectorAll<HTMLElement>('th, td')];
+  const cells = [...root.querySelectorAll<HTMLElement>(`[data-block-id="${CSS.escape(block.id)}"] th, [data-block-id="${CSS.escape(block.id)}"] td`)];
   const index = cells.indexOf(from);
   if (index < 0) return;
   if (dRow !== 0) {
     const row = Number(from.dataset.row);
     const col = from.dataset.col;
-    let nextRow = row + dRow;
+    const nextRow = row + dRow;
     const maxRow = block.rows.length - 1;
     if (nextRow > maxRow) {
       ctx.transact((draft) => {
         const current = findBlock<TableBlock>(draft, block.id);
         if (current) current.rows.push(current.header.map(() => ''));
-      }, { render: false });
+      }, { render: true });
       requestAnimationFrame(() => {
-        const newCell = root.querySelector<HTMLElement>(`[data-row="${maxRow + 1}"][data-col="${col}"]`);
+        const newCell = root.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(block.id)}"] [data-row="${maxRow + 1}"][data-col="${col}"]`);
         if (newCell) placeCaret(newCell, 'end');
       });
       return;
     }
     if (nextRow < -1) return;
-    const target = root.querySelector<HTMLElement>(`[data-row="${nextRow}"][data-col="${col}"]`);
+    const target = root.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(block.id)}"] [data-row="${nextRow}"][data-col="${col}"]`);
     target?.focus();
     return;
   }
@@ -436,46 +594,70 @@ function moveTableCell(from: HTMLElement, block: TableBlock, ctx: DocViewContext
   if (targetIndex >= 0 && targetIndex < cells.length) cells[targetIndex]!.focus();
 }
 
-function renderCode(block: CodeBlock, ctx: DocViewContext): HTMLElement {
+function renderCode(block: CodeBlock, ctx: DocViewContext, fragment?: FragmentSpec): HTMLElement {
   const figure = document.createElement('figure');
   figure.className = 'code-block';
-  const bar = document.createElement('div');
-  bar.className = 'code-bar';
-  const lang = document.createElement('input');
-  lang.className = 'code-language';
-  lang.value = block.language;
-  lang.spellcheck = false;
-  lang.title = 'Language';
-  lang.setAttribute('aria-label', 'Code language');
-  lang.addEventListener('focus', () => { ctx.selectBlock(block.id); ctx.checkpoint(); });
-  lang.addEventListener('input', () => ctx.updateBlock({ ...block, language: lang.value.trim() || 'plaintext' }, { render: false, history: false }));
-  bar.append(lang);
+  const showBar = !fragment || fragment.index === 0;
+  if (showBar) {
+    const bar = document.createElement('div');
+    bar.className = 'code-bar';
+    const lang = document.createElement('input');
+    lang.className = 'code-language';
+    lang.value = block.language;
+    lang.spellcheck = false;
+    lang.title = 'Language';
+    lang.setAttribute('aria-label', 'Code language');
+    lang.addEventListener('focus', () => { ctx.selectBlock(block.id); ctx.checkpoint(); });
+    lang.addEventListener('input', () => ctx.patchBlock(block.id, (current) => ({ ...current, language: lang.value.trim() || 'plaintext' } as DocBlock), { render: false, history: false }));
+    bar.append(lang);
+    figure.append(bar);
+  }
   const textarea = document.createElement('textarea');
   textarea.className = 'code-editor';
   textarea.spellcheck = false;
   textarea.wrap = 'off';
-  textarea.value = block.code;
-  textarea.rows = Math.max(2, block.code.split('\n').length);
+  textarea.value = fragment?.lines ?? block.code;
+  textarea.rows = Math.max(2, textarea.value.split('\n').length);
+  textarea.dataset.docEdit = 'true';
+  if (fragment) {
+    textarea.dataset.fragBlock = block.id;
+    textarea.dataset.fragIndex = String(fragment.index);
+    textarea.dataset.fragKind = 'code';
+  }
   const fit = (): void => {
+    if (fragment) {
+      // Fixed line count per fragment keeps page breaks stable while typing.
+      textarea.style.height = '';
+      return;
+    }
     textarea.style.height = 'auto';
     textarea.style.height = `${Math.max(52, textarea.scrollHeight + 4)}px`;
   };
   textarea.addEventListener('focus', () => { ctx.selectBlock(block.id); ctx.checkpoint(); });
   textarea.addEventListener('input', () => {
     fit();
-    ctx.updateBlock({ ...block, code: textarea.value }, { render: false, history: false });
+    if (fragment) {
+      ctx.patchBlock(block.id, (current) => ({ ...current, code: gatherCodeFragments(block.id) } as DocBlock), { render: false, history: false });
+    } else {
+      ctx.patchBlock(block.id, (current) => ({ ...current, code: textarea.value } as DocBlock), { render: false, history: false });
+    }
   });
   requestAnimationFrame(fit);
-  const caption = document.createElement('figcaption');
-  caption.className = 'code-caption doc-editable';
-  caption.contentEditable = 'true';
-  caption.dataset.placeholder = 'Code caption';
-  caption.textContent = block.caption;
-  caption.addEventListener('focus', () => { ctx.selectBlock(block.id); ctx.checkpoint(); });
-  caption.addEventListener('input', () => ctx.updateBlock({ ...block, caption: caption.innerText.trim() }, { render: false, history: false }));
-  caption.addEventListener('blur', () => { caption.textContent = caption.innerText.trim(); });
-  caption.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); caption.blur(); } });
-  figure.append(bar, textarea, caption);
+  figure.append(textarea);
+  const lastFragment = !fragment || fragment.index === fragment.total - 1;
+  if (lastFragment) {
+    const caption = document.createElement('figcaption');
+    caption.className = 'code-caption doc-editable';
+    caption.contentEditable = 'true';
+    caption.dataset.placeholder = 'Code caption';
+    caption.textContent = block.caption;
+    caption.dataset.docEdit = 'true';
+    caption.addEventListener('focus', () => { ctx.selectBlock(block.id); ctx.checkpoint(); });
+    caption.addEventListener('input', () => ctx.patchBlock(block.id, (current) => ({ ...current, caption: caption.innerText.trim() } as DocBlock), { render: false, history: false }));
+    caption.addEventListener('blur', () => { caption.textContent = caption.innerText.trim(); });
+    caption.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); caption.blur(); } });
+    figure.append(caption);
+  }
   return figure;
 }
 
@@ -559,8 +741,9 @@ function renderFigureBlock(block: FigureBlock, ctx: DocViewContext, numbering: R
   cap.contentEditable = 'true';
   cap.dataset.placeholder = 'Add a caption';
   cap.textContent = block.caption;
+  cap.dataset.docEdit = 'true';
   cap.addEventListener('focus', () => { ctx.selectBlock(block.id); ctx.checkpoint(); });
-  cap.addEventListener('input', () => ctx.updateBlock({ ...block, caption: cap.innerText.replace(/\n+/g, ' ').trim() }, { render: false, history: false }));
+  cap.addEventListener('input', () => ctx.patchBlock(block.id, (current) => ({ ...current, caption: cap.innerText.replace(/\n+/g, ' ').trim() } as DocBlock), { render: false, history: false }));
   cap.addEventListener('blur', () => { cap.textContent = cap.innerText.replace(/\n+/g, ' ').trim(); });
   cap.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') { event.preventDefault(); cap.blur(); }
@@ -587,91 +770,144 @@ function figureNumberText(doc: Doc, blockId: string): string {
   return 'Figure';
 }
 
-function renderToc(block: TocBlock, _ctx: DocViewContext, numbering: ReturnType<typeof numberDoc>): HTMLElement {
+function renderToc(block: TocBlock, _ctx: DocViewContext, numbering: ReturnType<typeof numberDoc>, fragment?: FragmentSpec, pageNumbers?: Map<string, number>): HTMLElement {
   const nav = document.createElement('nav');
   nav.className = 'toc';
-  const title = document.createElement('div');
-  title.className = 'toc-title';
-  title.textContent = block.title;
-  const list = document.createElement('ol');
-  const headings = [...numbering.headings.values()];
-  if (headings.length === 0) {
+  const firstFragment = !fragment || fragment.index === 0;
+  if (firstFragment) {
+    const title = document.createElement('div');
+    title.className = 'toc-title';
+    title.textContent = block.title;
+    nav.append(title);
+  }
+  const entries = fragment?.tocEntries ?? [...numbering.headings.values()];
+  if (entries.length === 0 && firstFragment) {
     const empty = document.createElement('div');
     empty.className = 'toc-empty';
     empty.textContent = 'Headings will appear here.';
-    nav.append(title, empty);
+    nav.append(empty);
     return nav;
   }
-  for (const heading of headings) {
+  const list = document.createElement('ol');
+  for (const heading of entries) {
     const li = document.createElement('li');
     li.className = `toc-level-${heading.level}`;
     const link = document.createElement('a');
-    link.href = `#${heading.blockId}`;
-    link.textContent = `${heading.number}  ${heading.title || '(untitled)'}`;
+    link.href = `#block-${heading.blockId}`;
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'toc-entry-title';
+    titleSpan.textContent = `${heading.number}  ${heading.title || '(untitled)'}`;
+    link.append(titleSpan);
+    if (pageNumbers) {
+      const page = document.createElement('span');
+      page.className = 'toc-page';
+      page.textContent = String(pageNumbers.get(heading.blockId) ?? '');
+      link.append(page);
+    }
     link.addEventListener('click', (event) => {
       event.preventDefault();
-      nav.closest('.doc-page')?.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(heading.blockId)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const target = document.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(heading.blockId)}"]`);
+      target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
     li.append(link);
     list.append(li);
   }
-  nav.append(title, list);
+  nav.append(list);
   return nav;
 }
 
+function renderBibliography(block: BibliographyBlock, ctx: DocViewContext, fragment?: FragmentSpec): HTMLElement {
+  const section = document.createElement('section');
+  section.className = 'bibliography';
+  const firstFragment = !fragment || fragment.index === 0;
+  if (firstFragment) {
+    const title = document.createElement('h2');
+    title.className = 'bibliography-title';
+    title.textContent = block.title || 'References';
+    section.append(title);
+  }
+  const entries = fragment?.bibEntries ?? bibliographyEntries(ctx.doc);
+  if (entries.length === 0 && firstFragment) {
+    const empty = document.createElement('p');
+    empty.className = 'bibliography-empty';
+    empty.textContent = 'No references yet — add entries in the Document panel.';
+    section.append(empty);
+    return section;
+  }
+  for (const { entry } of entries) {
+    const row = document.createElement('p');
+    row.className = 'bibliography-entry';
+    row.id = `cite-${entry.id}`;
+    row.textContent = citationEntryText(entry);
+    section.append(row);
+  }
+  return section;
+}
+
+/** Render one block wrapper with optional pagination fragment. */
+export function renderBlock(block: DocBlock, ctx: DocViewContext, numbering: ReturnType<typeof numberDoc>, options: BlockRenderOptions = {}): HTMLElement {
+  const fragment = options.fragment;
+  const wrapper = wrapperFor(block, ctx, fragment);
+  switch (block.type) {
+    case 'heading':
+      wrapper.append(renderHeading(block, ctx, numbering));
+      break;
+    case 'paragraph':
+      wrapper.append(renderParagraph(block, ctx, fragment));
+      break;
+    case 'quote':
+      wrapper.append(renderQuote(block, ctx, fragment));
+      break;
+    case 'callout':
+      wrapper.append(renderCallout(block, ctx, fragment));
+      break;
+    case 'list':
+      wrapper.append(renderList(block, ctx, fragment));
+      break;
+    case 'table':
+      wrapper.append(renderTable(block, ctx, numbering, fragment));
+      break;
+    case 'code':
+      wrapper.append(renderCode(block, ctx, fragment));
+      break;
+    case 'math':
+      wrapper.append(renderMath(block, ctx));
+      break;
+    case 'figure':
+      wrapper.append(renderFigureBlock(block, ctx, numbering));
+      break;
+    case 'toc':
+      wrapper.append(renderToc(block, ctx, numbering, fragment, options.pageNumbers));
+      break;
+    case 'bibliography':
+      wrapper.append(renderBibliography(block, ctx, fragment));
+      break;
+    case 'divider': {
+      const hr = document.createElement('hr');
+      hr.className = 'doc-divider';
+      wrapper.append(hr);
+      break;
+    }
+  }
+  return wrapper;
+}
+
 /**
- * Render all blocks into the document page. Returns nothing; callers rerender
- * from the store when structural changes occur. Live typing updates the store
- * silently and does not rebuild the DOM.
+ * Render all blocks into the document page as a single flowing page (Flow
+ * view, and the building block for the paginator).
  */
 export function renderDocumentBlocks(container: HTMLElement, ctx: DocViewContext): void {
   container.replaceChildren();
   const numbering = numberDoc(ctx.doc);
   for (const block of ctx.doc.blocks) {
-    const wrapper = wrapperFor(block, ctx);
-    switch (block.type) {
-      case 'heading':
-        wrapper.append(renderHeading(block, ctx, numbering));
-        break;
-      case 'paragraph':
-        wrapper.append(renderParagraph(block, ctx));
-        break;
-      case 'quote':
-        wrapper.append(renderQuote(block, ctx));
-        break;
-      case 'callout':
-        wrapper.append(renderCallout(block, ctx));
-        break;
-      case 'list':
-        wrapper.append(renderList(block, ctx));
-        break;
-      case 'table':
-        wrapper.append(renderTable(block, ctx, numbering));
-        break;
-      case 'code':
-        wrapper.append(renderCode(block, ctx));
-        break;
-      case 'math':
-        wrapper.append(renderMath(block, ctx));
-        break;
-      case 'figure':
-        wrapper.append(renderFigureBlock(block, ctx, numbering));
-        break;
-      case 'toc':
-        wrapper.append(renderToc(block, ctx, numbering));
-        break;
-      case 'divider': {
-        const hr = document.createElement('hr');
-        hr.className = 'doc-divider';
-        wrapper.append(hr);
-        break;
-      }
-    }
-    container.append(wrapper);
+    container.append(renderBlock(block, ctx, numbering));
   }
 }
 
-/** Resolve cross-reference links inside rendered content. */
+/**
+ * Resolve cross-references, citations and footnote numbers inside rendered
+ * content. Runs after every render of the document page.
+ */
 export function applyReferences(root: HTMLElement, doc: Doc): void {
   for (const anchor of root.querySelectorAll<HTMLAnchorElement>('a[data-ref]')) {
     const target = anchor.dataset.ref ?? '';
@@ -679,41 +915,174 @@ export function applyReferences(root: HTMLElement, doc: Doc): void {
     anchor.textContent = label ?? `[${target}?]`;
     anchor.classList.toggle('unresolved-ref', !label);
     anchor.title = label ? `Go to ${label}` : `Unresolved reference: ${target}`;
+    let targetBlock: string | null = null;
+    for (const block of doc.blocks) {
+      if (block.id === target) targetBlock = block.id;
+      const lab = 'label' in block ? block.label : undefined;
+      if (lab && lab === target) targetBlock = block.id;
+    }
+    if (targetBlock) anchor.href = `#block-${targetBlock}`;
     anchor.onclick = (event) => {
       event.preventDefault();
-      if (!label) return;
-      let targetBlock: string | null = null;
-      for (const block of doc.blocks) {
-        if (block.id === target) targetBlock = block.id;
-        const lab = 'label' in block ? block.label : undefined;
-        if (lab && lab === target) targetBlock = block.id;
-      }
-      if (targetBlock) {
-        root.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(targetBlock)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
+      if (!label || !targetBlock) return;
+      root.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(targetBlock)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     };
+  }
+  for (const citation of root.querySelectorAll<HTMLElement>('[data-cite]')) {
+    const key = citation.dataset.cite ?? '';
+    const label = citationLabel(doc, key);
+    citation.textContent = label ?? `[${key}?]`;
+    citation.classList.add('citation');
+    citation.classList.toggle('unresolved-citation', !label);
+    citation.title = label ? `Citation: ${key}` : `Unresolved citation: ${key}`;
+    citation.dataset.citeLabel = label ?? `[${key}?]`;
+    citation.onclick = (event) => {
+      event.preventDefault();
+      root.querySelector<HTMLElement>(`#cite-${CSS.escape(key)}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    };
+  }
+  let footnoteNumber = 0;
+  for (const ref of root.querySelectorAll<HTMLElement>('sup[data-footnote]')) {
+    footnoteNumber += 1;
+    ref.textContent = `[${footnoteNumber}]`;
+    ref.classList.add('footnote-ref');
+    ref.title = ref.dataset.footnote ?? '';
+  }
+}
+
+function locateCommentRange(host: HTMLElement, range: { quote: string; start?: number; end?: number; prefix?: string; suffix?: string }): { start: number; end: number } | null {
+  const text = host.textContent ?? '';
+  if (!range.quote) return null;
+  if (range.start !== undefined && range.end !== undefined && range.end <= text.length) {
+    if (text.slice(range.start, range.end) === range.quote) return { start: range.start, end: range.end };
+  }
+  let from = 0;
+  while (from <= text.length) {
+    const at = text.indexOf(range.quote, from);
+    if (at < 0) break;
+    if (!range.prefix && !range.suffix) return { start: at, end: at + range.quote.length };
+    const prefixOk = !range.prefix || text.slice(Math.max(0, at - range.prefix.length), at) === range.prefix;
+    const suffixOk = !range.suffix || text.slice(at + range.quote.length, at + range.quote.length + range.suffix.length) === range.suffix;
+    if (prefixOk || suffixOk) return { start: at, end: at + range.quote.length };
+    from = at + 1;
+  }
+  return null;
+}
+
+/** Wrap comment anchors in the rendered prose with highlight marks. */
+export function applyCommentHighlights(root: HTMLElement, doc: Doc, ctxRef?: DocViewContext): void {
+  for (const block of doc.blocks) {
+    const roots = block.comments?.filter((comment) => !comment.parentId && comment.range) ?? [];
+    if (roots.length === 0) continue;
+    const hosts = [...root.querySelectorAll<HTMLElement>(`[data-block-id="${CSS.escape(block.id)}"] [data-doc-edit="true"]`)]
+      .filter((host) => host.tagName !== 'TEXTAREA' && host.tagName !== 'INPUT' && !host.classList.contains('caption-edit'));
+    if (hosts.length === 0) continue;
+    for (const comment of roots) {
+      for (const host of hosts) {
+        const located = locateCommentRange(host, comment.range!);
+        if (!located) continue;
+        wrapTextRange(host, located.start, located.end, comment.id, comment.resolved, comment.text, ctxRef);
+        break;
+      }
+    }
+  }
+}
+
+function wrapTextRange(host: HTMLElement, start: number, end: number, commentId: string, resolved: boolean, text: string, ctxRef?: DocViewContext): void {
+  if (end <= start) return;
+  const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+  const nodes: Array<{ node: Text; start: number; end: number }> = [];
+  let cursor = 0;
+  let node = walker.nextNode() as Text | null;
+  while (node) {
+    if (node.parentElement?.closest('mark.comment-highlight')) {
+      // already highlighted by an earlier range
+    } else {
+      const length = node.nodeValue?.length ?? 0;
+      nodes.push({ node, start: cursor, end: cursor + length });
+      cursor += length;
+    }
+    node = walker.nextNode() as Text | null;
+  }
+  for (const segment of nodes) {
+    if (segment.end <= start || segment.start >= end) continue;
+    const from = Math.max(0, start - segment.start);
+    const to = Math.min(segment.node.nodeValue!.length, end - segment.start);
+    if (to <= from) continue;
+    const range = document.createRange();
+    range.setStart(segment.node, from);
+    range.setEnd(segment.node, to);
+    const mark = document.createElement('mark');
+    mark.className = `comment-highlight${resolved ? ' resolved' : ''}`;
+    mark.dataset.commentId = commentId;
+    mark.title = text;
+    try {
+      range.surroundContents(mark);
+      mark.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const blockId = host.closest<HTMLElement>('[data-block-id]')?.dataset.blockId;
+        if (blockId) ctxRef?.openComments(blockId, mark.getBoundingClientRect(), { threadId: commentId });
+      });
+    } catch {
+      // Skip ranges that cross element boundaries in an unusual way.
+    }
   }
 }
 
 /** Find the editable host for a focus request after rendering. */
 export function focusRequestedBlock(root: HTMLElement, focus: FocusRequest): void {
-  const wrapper = root.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(focus.blockId)}"]`);
-  if (!wrapper) return;
+  const wrappers = [...root.querySelectorAll<HTMLElement>(`[data-block-id="${CSS.escape(focus.blockId)}"]`)];
+  if (wrappers.length === 0) return;
   let host: HTMLElement | null = null;
   if (focus.row !== undefined && focus.col !== undefined) {
-    host = wrapper.querySelector<HTMLElement>(`[data-row="${focus.row}"][data-col="${focus.col}"]`);
+    host = root.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(focus.blockId)}"] [data-row="${focus.row}"][data-col="${focus.col}"]`);
   } else if (focus.part === 'caption') {
-    host = wrapper.querySelector<HTMLElement>('.caption-edit, .code-caption');
+    host = root.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(focus.blockId)}"] .caption-edit, [data-block-id="${CSS.escape(focus.blockId)}"] .code-caption`);
   } else if (focus.item !== undefined) {
-    host = wrapper.querySelector<HTMLElement>(`.list-item-host[data-item-index="${focus.item}"]`);
+    host = root.querySelector<HTMLElement>(`.list-item-host[data-item-index="${focus.item}"]`);
+    if (!host || !host.closest(`[data-block-id="${CSS.escape(focus.blockId)}"]`)) {
+      host = root.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(focus.blockId)}"] .list-item-host[data-item-index="${focus.item}"]`)
+        ?? root.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(focus.blockId)}"] .list-item-host`);
+    }
   } else {
-    host = wrapper.querySelector<HTMLElement>('[contenteditable="true"], textarea, .math-source');
+    host = wrappers[0]!.querySelector<HTMLElement>('[contenteditable="true"], textarea, .math-source');
   }
   if (!host) {
-    wrapper.scrollIntoView({ block: 'nearest' });
+    wrappers[0]!.scrollIntoView({ block: 'nearest' });
     return;
   }
-  wrapper.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  if (focus.offset !== undefined && host.isContentEditable) {
+    if (host.dataset.fragBlock) {
+      const hosts = inlineFragmentHosts(focus.blockId);
+      let remaining = focus.offset;
+      let chosen = hosts[0] ?? host;
+      let local = remaining;
+      for (const candidate of hosts) {
+        const length = candidate.textContent?.length ?? 0;
+        if (remaining <= length) {
+          chosen = candidate;
+          local = remaining;
+          break;
+        }
+        remaining -= length;
+        chosen = candidate;
+        local = length;
+      }
+      chosen.scrollIntoView({ block: 'nearest' });
+      placeCaretAtTextOffset(chosen, Math.max(0, local));
+      return;
+    }
+    host.scrollIntoView({ block: 'nearest' });
+    placeCaretAtTextOffset(host, focus.offset);
+    return;
+  }
+  if (host.classList.contains('list-item-host') && focus.offset !== undefined) {
+    host.scrollIntoView({ block: 'nearest' });
+    placeCaretAtTextOffset(host, focus.offset);
+    return;
+  }
+  wrappers[0]!.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   if (host instanceof HTMLTextAreaElement || host instanceof HTMLInputElement) {
     host.focus();
     return;
@@ -721,3 +1090,45 @@ export function focusRequestedBlock(root: HTMLElement, focus: FocusRequest): voi
   placeCaret(host, focus.where ?? 'start');
 }
 
+/** Capture the caret as a focus request that survives re-rendering. */
+export function captureDocumentFocus(root: HTMLElement): FocusRequest | null {
+  const active = document.activeElement as HTMLElement | null;
+  if (!active || !root.contains(active)) return null;
+  if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) {
+    const wrapper = active.closest<HTMLElement>('[data-block-id]');
+    if (!wrapper?.dataset.blockId) return null;
+    if (active.dataset.fragBlock) {
+      const hosts = codeFragments(active.dataset.fragBlock);
+      const index = hosts.indexOf(active as HTMLTextAreaElement);
+      const preceding = hosts.slice(0, Math.max(0, index)).reduce((sum, area) => sum + area.value.split('\n').length, 0);
+      const line = active.value.slice(0, active.selectionStart ?? 0).split('\n').length - 1;
+      return { blockId: active.dataset.fragBlock, offset: preceding + line };
+    }
+    return { blockId: wrapper.dataset.blockId };
+  }
+  if (!active.isContentEditable) return null;
+  const wrapper = active.closest<HTMLElement>('[data-block-id]');
+  if (!wrapper?.dataset.blockId) return null;
+  const blockId = wrapper.dataset.blockId;
+  if (active.dataset.fragBlock && active.dataset.fragKind === 'inline') {
+    return { blockId, offset: globalInlineOffset(blockId, active) };
+  }
+  if (active.classList.contains('list-item-host') || active.closest('.list-item-host')) {
+    const itemHost = active.classList.contains('list-item-host') ? active : active.closest<HTMLElement>('.list-item-host')!;
+    const item = Number(itemHost.dataset.itemIndex ?? 0);
+    return { blockId, item, offset: caretOffsetInHost(itemHost) ?? 0 };
+  }
+  if (active.closest('.code-caption')) return { blockId, part: 'caption' };
+  if (active.classList.contains('caption-edit')) return { blockId, part: 'caption' };
+  if (active.tagName === 'TH' || active.tagName === 'TD') {
+    return { blockId, row: Number(active.dataset.row ?? -1), col: Number(active.dataset.col ?? 0) };
+  }
+  if (active.closest('.fig-text-content')) return null;
+  const host = active.dataset.docEdit ? active : active.closest<HTMLElement>('[data-doc-edit="true"]') ?? active;
+  const offset = caretOffsetInHost(host);
+  return offset !== null ? { blockId, offset } : { blockId };
+}
+
+export function escapedBlockId(id: string): string {
+  return escapeAttr(id);
+}

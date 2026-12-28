@@ -1,11 +1,15 @@
-import { existsSync, statSync, watch, type FSWatcher } from 'node:fs';
-import { copyFile, mkdir, readFile } from 'node:fs/promises';
+import { existsSync, readFileSync, watch, type FSWatcher } from 'node:fs';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, extname, join, resolve, sep } from 'node:path';
+import { networkInterfaces } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, dialog, ipcMain, net, protocol } from 'electron';
 import type { AgentLinkStatus } from '@shared/agentLink.js';
 import type { Doc } from '@shared/doc.js';
-import type { DocImportedImage, DocSessionState } from '@shared/docIpc.js';
+import type { DocCollabHostResult, DocExportDocxInput, DocExportResult, DocImportedImage, DocSessionState } from '@shared/docIpc.js';
+import { buildDocx } from '@shared/docx.js';
+import { figureToSvg } from '@shared/docFigures.js';
+import { startDocCollabServer, type RunningDocCollabServer } from '../server/docCollabServer.js';
 import { AgentLinkClient } from './agentLinkClient.js';
 import { writeDocGuide } from './docGuide.js';
 import {
@@ -29,7 +33,7 @@ const agentLink = new AgentLinkClient();
 let win: BrowserWindow | null = null;
 let current: LoadedDoc | null = null;
 let docWatcher: FSWatcher | null = null;
-let lastSavedDoc = '';
+let collabServer: RunningDocCollabServer | null = null;
 
 app.setName('DocWerk');
 
@@ -47,7 +51,6 @@ function sendDocState(): void {
 function setCurrent(next: LoadedDoc | null): DocSessionState | null {
   current = next;
   if (next) {
-    lastSavedDoc = serializeDoc(next.doc);
     watchDocumentFolder(next.dir);
   } else {
     docWatcher?.close();
@@ -71,11 +74,12 @@ function watchDocumentFolder(dir: string): void {
         docTimer = setTimeout(async () => {
           try {
             if (!current || current.dir !== dir) return;
-            const raw = await readFile(join(dir, 'doc.json'), 'utf8');
-            if (raw === lastSavedDoc) return;
             const loaded = await loadDocFolder(dir);
+            const canonical = serializeDoc(loaded.doc);
+            // Compare canonical documents so our own saves (or formatting-only
+            // differences) never look like an external edit racing typing.
+            if (current && canonical === serializeDoc(current.doc)) return;
             current = loaded;
-            lastSavedDoc = serializeDoc(loaded.doc);
             sendDocState();
           } catch {
             // Mid-write; the next watch event retries.
@@ -106,7 +110,7 @@ function docFromArgv(argv: readonly string[]): string | null {
     if (!arg || arg.startsWith('-')) continue;
     try {
       if (!existsSync(arg)) continue;
-      if (existsSync(join(arg, 'doc.json')) || statSync(arg).isDirectory()) return resolve(arg);
+      if (existsSync(join(arg, 'doc.json'))) return resolve(arg);
     } catch {
       // Not a path; keep looking.
     }
@@ -173,8 +177,30 @@ function createWindow(): BrowserWindow {
   return window;
 }
 
+async function stopCollabServer(): Promise<void> {
+  if (!collabServer) return;
+  const server = collabServer;
+  collabServer = null;
+  await server.close().catch(() => undefined);
+}
+
+function collabUrls(port: number): string[] {
+  const urls = [`ws://127.0.0.1:${port}`];
+  try {
+    for (const list of Object.values(networkInterfaces())) {
+      for (const entry of list ?? []) {
+        if (entry.family === 'IPv4' && !entry.internal) urls.push(`ws://${entry.address}:${port}`);
+      }
+    }
+  } catch {
+    // Interface enumeration unavailable; the local URL still works.
+  }
+  return urls;
+}
+
 async function openDocumentFolder(dir: string): Promise<LoadedDoc | null> {
   try {
+    await stopCollabServer();
     const loaded = existsSync(join(dir, 'doc.json'))
       ? await loadDocFolder(dir)
       : await ensureDocFolder(dir);
@@ -191,6 +217,78 @@ async function openDocumentFolder(dir: string): Promise<LoadedDoc | null> {
     }
     return null;
   }
+}
+
+
+function exportBaseName(): string {
+  const title = current?.doc.title || 'Untitled document';
+  return title.replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 80) || 'document';
+}
+
+const EXPORT_IMAGE_MIME: Record<string, string> = {
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
+  '.webp': 'image/webp', '.svg': 'image/svg+xml', '.avif': 'image/avif',
+};
+
+function assetDataUriForExport(src: string): string | undefined {
+  try {
+    if (!current) return undefined;
+    const root = resolve(current.dir);
+    const path = resolve(root, src);
+    if (path !== root && !path.startsWith(root + sep)) return undefined;
+    const bytes = readFileSync(path);
+    const mime = EXPORT_IMAGE_MIME[extname(path).toLowerCase()] ?? 'application/octet-stream';
+    return `data:${mime};base64,${bytes.toString('base64')}`;
+  } catch {
+    return undefined;
+  }
+}
+
+async function askExportPath(extension: string, filterName: string): Promise<string | null> {
+  if (!win) return null;
+  const result = await dialog.showSaveDialog(win, {
+    title: `Export ${filterName}`,
+    defaultPath: join(app.getPath('documents'), `${exportBaseName()}${extension}`),
+    filters: [{ name: filterName, extensions: [extension.slice(1)] }],
+  });
+  if (result.canceled || !result.filePath) return null;
+  return result.filePath;
+}
+
+async function exportDocxHandler(input: DocExportDocxInput | undefined): Promise<DocExportResult> {
+  if (!current) throw new Error('No document is open');
+  const file = await askExportPath('.docx', 'Word document');
+  if (!file) return { status: 'cancelled' };
+  const figures = new Map<string, { svg?: string; png?: Uint8Array }>();
+  for (const block of current.doc.blocks) {
+    if (block.type !== 'figure') continue;
+    const supplied = input?.figures?.[block.id];
+    const svg = supplied?.svg ?? figureToSvg(block.canvas, { resolveImage: assetDataUriForExport });
+    const png = supplied?.pngBase64 ? Buffer.from(supplied.pngBase64, 'base64') : undefined;
+    figures.set(block.id, { svg, ...(png ? { png } : {}) });
+  }
+  const headingPages = input?.headingPages?.length ? new Map(input.headingPages) : undefined;
+  const bytes = buildDocx(current.doc, { figures, headingPages });
+  await writeFile(file, Buffer.from(bytes));
+  return { status: 'saved', file };
+}
+
+async function exportHtmlHandler(input: { html: string }): Promise<DocExportResult> {
+  if (!current) throw new Error('No document is open');
+  if (!input || typeof input.html !== 'string') throw new Error('Missing HTML content');
+  const file = await askExportPath('.html', 'HTML document');
+  if (!file) return { status: 'cancelled' };
+  await writeFile(file, input.html, 'utf8');
+  return { status: 'saved', file };
+}
+
+async function exportPdfHandler(): Promise<DocExportResult> {
+  if (!current || !win) throw new Error('No document is open');
+  const file = await askExportPath('.pdf', 'PDF document');
+  if (!file) return { status: 'cancelled' };
+  const pdf = await win.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true });
+  await writeFile(file, pdf);
+  return { status: 'saved', file };
 }
 
 function registerIpc(): void {
@@ -213,7 +311,6 @@ function registerIpc(): void {
     if (!current) throw new Error('No document is open');
     const saved = await saveDocFolder(current.dir, doc);
     current.doc = saved;
-    lastSavedDoc = serializeDoc(saved);
     if (win && !win.isDestroyed()) win.setTitle(`DocWerk — ${saved.title}`);
     return saved;
   });
@@ -246,6 +343,24 @@ function registerIpc(): void {
     return { src: `assets/${name}`, name };
   });
 
+  ipcMain.handle('doc:exportDocx', (_event, input: unknown) => exportDocxHandler((input ?? {}) as DocExportDocxInput));
+  ipcMain.handle('doc:exportHtml', (_event, input: unknown) => exportHtmlHandler((input ?? {}) as { html: string }));
+  ipcMain.handle('doc:exportPdf', () => exportPdfHandler());
+
+
+  ipcMain.handle('doc:collabHost', async (_event, port: unknown): Promise<DocCollabHostResult> => {
+    if (!current) throw new Error('No document is open');
+    if (collabServer) return { port: collabServer.port, urls: collabUrls(collabServer.port) };
+    const requested = typeof port === 'number' && Number.isInteger(port) && port > 0 ? port : undefined;
+    // The editor saves merged documents through the normal doc:save path;
+    // the server does not write doc.json behind it (that would race typing).
+    collabServer = await startDocCollabServer({ dir: current.dir, port: requested, persist: false });
+    return { port: collabServer.port, urls: collabUrls(collabServer.port) };
+  });
+  ipcMain.handle('doc:collabStop', async (): Promise<void> => {
+    await stopCollabServer();
+  });
+
   // Shared agent-link connection (OpenCode HTTP or Pi bridge extension).
   ipcMain.handle('agentLink:status', (): AgentLinkStatus => agentLink.status());
   ipcMain.handle('agentLink:connect', (_event, input: unknown) =>
@@ -259,8 +374,11 @@ app.whenReady().then(async () => {
   registerIpc();
   win = createWindow();
   const envOpen = process.env.DOCWERK_OPEN ?? process.env.DOCWERK_DOC ?? '';
-  const fromArgv = docFromArgv([...(envOpen ? [envOpen] : []), ...process.argv]);
-  if (fromArgv) await openDocumentFolder(fromArgv);
+  if (envOpen && existsSync(envOpen)) await openDocumentFolder(resolve(envOpen));
+  else {
+    const fromArgv = docFromArgv(process.argv);
+    if (fromArgv) await openDocumentFolder(fromArgv);
+  }
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) win = createWindow();
   });

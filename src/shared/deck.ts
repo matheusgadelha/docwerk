@@ -83,6 +83,14 @@ export const CommentSchema = z.object({
   resolvedBy: z.string().optional(),
   /** The root comment this replies to. */
   parentId: Id.optional(),
+  /** Inline text this comment is anchored to (DocWerk range comments). */
+  range: z.object({
+    quote: z.string(),
+    prefix: z.string().optional(),
+    suffix: z.string().optional(),
+    start: z.number().int().nonnegative().optional(),
+    end: z.number().int().nonnegative().optional(),
+  }).optional(),
 });
 
 /** Shared geometry for every element. */
@@ -450,6 +458,9 @@ const ShapeElement = BaseElement.extend({
   strokeDash: z.enum(STROKE_DASHES).optional(),
   arrowStart: z.boolean().default(false),
   arrowEnd: z.boolean().default(false),
+  /** DocWerk smart connector: shape/element ids this line stays attached to. */
+  connectorFrom: z.string().optional(),
+  connectorTo: z.string().optional(),
   /**
    * Arrowhead length in the shape's own units (canvas pixels for a line).
    * Absent means six times the stroke width. A head is never drawn shorter

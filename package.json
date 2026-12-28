@@ -61,7 +61,8 @@
     "build:katex": "vite-node --config vitest.config.ts scripts/build-katex-inline.mts",
     "dist:mac": "npm run build && npm run build:importer && electron-builder --mac --config electron-builder.config.cjs --publish never",
     "dist:win": "npm run build && npm run build:importer && electron-builder --win --config electron-builder.config.cjs --publish never",
-    "build:site": "node scripts/build-site.mjs"
+    "build:site": "node scripts/build-site.mjs",
+    "collab:doc": "vite-node --config vitest.config.ts scripts/doc-collab-server.mts --"
   },
   "dependencies": {
     "@codemirror/lang-css": "^6.3.1",

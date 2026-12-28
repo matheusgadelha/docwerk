@@ -120,3 +120,8 @@ export const DOWN_ICON = icon('<path d="M8 3.5v9M4.2 8.7 8 12.5l3.8-3.8"/>');
 export const EXPORT_ICON = icon('<path d="M8 10V2.5M5 5.3 8 2.5l3 2.8M3 9.5v2.7a1.3 1.3 0 0 0 1.3 1.3h7.4a1.3 1.3 0 0 0 1.3-1.3V9.5"/>');
 export const FILE_ICON = icon('<path d="M4 2.5h5l3 3v8H4v-11Z"/><path d="M9 2.5v3h3"/>');
 export const PRINT_ICON = icon('<path d="M4.5 5.5V2.5h7v3M4.5 11H3.2A1.2 1.2 0 0 1 2 9.8V7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v2.8a1.2 1.2 0 0 1-1.2 1.2h-1.3"/><rect x="4.5" y="9" width="7" height="4.5" rx=".7"/>');
+
+export const SHARE_ICON = icon(
+  '<circle cx="5.2" cy="4.2" r="1.8"/><circle cx="11.2" cy="8" r="1.8"/><circle cx="5.2" cy="11.8" r="1.8"/>'
+  + '<path d="M6.8 5.1 9.6 7M6.8 10.9 9.6 9"/>',
+);

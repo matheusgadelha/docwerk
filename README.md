@@ -19,22 +19,36 @@ npm run dev -- examples/demo-report
 ```
 
 The demo report at `examples/demo-report` shows headings, auto-numbering, a
-table of contents, a native vector diagram, an image figure, a table, math,
-code, callouts, cross-references and comments.
+table of contents with page numbers, a native vector diagram with smart
+connectors, an image figure, a table, math, code, callouts, cross-references,
+footnotes, citations/bibliography and comments.
 
 - Edit prose directly in the page (contenteditable blocks). Enter splits a
   paragraph, Backspace at the start merges/converts, Ctrl/Cmd+Z and Shift+Z
   undo/redo, Ctrl/Cmd+S saves immediately.
+- **Pages / Flow** toggle in the toolbar: Pages lays the document out into
+  exact pages with page-number footers, TOC page numbers and per-page
+  footnotes (editing across page breaks works); Flow shows one continuous page.
 - Hover a block's left gutter for **+** (insert paragraph) and the comment
   bubble. The **Insert** menu adds headings, lists, quotes, callouts, code,
-  math, tables, figures, a TOC and dividers.
-- Click a figure's pencil to edit it: add rectangles/ellipses/arrows/text/
-  images, drag/resize, double-click text, delete, Done. Figures are native
-  vector objects (shape/path/text/image/code/web), not flattened pictures.
+  math, tables, figures, a TOC, bibliography and dividers.
+- Select text and click the comment icon in the toolbar to add an **inline
+  range comment**; it is highlighted in the page and the quote is carried into
+  the comment thread and the agent prompt. **Cite** inserts author-year
+  citations and manages references.
+- Click a figure's pencil to edit it: add rectangles, rounded rectangles,
+  ellipses, diamonds, triangles, hexagons, stars, chevrons, cylinders, lines,
+  arrows, braces, text, images and code; drag/resize, double-click text, drag
+  from a shape's blue connector port onto another shape to create a **smart
+  connector** that follows both shapes, and style the selection (fill, stroke,
+  width, arrowheads, duplicate, z-order). Figures are native vector objects,
+  not flattened pictures.
 - Right panel: document properties (title, authors, date, page size, margins),
-  block settings, and a live `theme.css` editor.
-- **Print or save as PDF** uses the browser print pipeline with the document's
-  page size and margins (also Ctrl/Cmd+P).
+  block settings, references, and a live `theme.css` editor.
+- **Export** menu: PDF, standalone HTML (exact paginated layout), DOCX (Word),
+  and Print. **Share** hosts a live collaboration session (copy the
+  `ws://…` address for another DocWerk window or `npm run collab:doc`) or joins
+  one; edits merge three ways and remote selection shows a name badge.
 - The robot **Agent** icon opens the agent panel: paste an OpenCode session link
   or `ses_…` id, or a Pi session id/name/file. Then comment on any block and
   click **Send to agent**; the prompt names the document, section, block id and
@@ -52,7 +66,10 @@ bin/doc-agent inspect examples/demo-report --html --section blk-h-pipeline > /tm
 bin/doc-agent apply examples/demo-report --html /tmp/edit.html
 bin/doc-agent comments examples/demo-report --unresolved
 bin/doc-agent comments examples/demo-report --add "make this bigger" --block blk-fig-pipeline
+bin/doc-agent bibliography examples/demo-report
+bin/doc-agent export examples/demo-report --html /tmp/report.html --docx /tmp/report.docx
 bin/doc-agent new ~/reports/new-report --title "New report"
+npm run collab:doc -- examples/demo-report 4717   # standalone collaboration server
 ```
 
 `inspect --html` exports semantic HTML (headings/paragraphs/lists/tables/code/
@@ -61,27 +78,29 @@ the governed blocks. With DocWerk open on the document, an external `apply`
 (or any change to `doc.json`/`theme.css`) reloads the window live. Each folder
 gets an `AGENTS.md` brief pointing at `doc-agent`.
 
-## Status (v0.1)
+## Status
 
-Implemented: document schema and canonical `doc.json`; flow renderer and
+Implemented: document schema and canonical `doc.json`; exact paginated Pages
+view with TOC page numbers, per-page footnotes and PDF/HTML/DOCX export;
 DeckWerk-style contenteditable block editing (no new rich-text dependency);
-lists, tables, code, KaTeX math, callouts, quotes, TOC, dividers, cross-refs;
-native editable figure canvases with drag/resize/text editing and add/delete;
-comments with Reply/Resolve/Delete/Send to agent; OpenCode + Pi agent link
-(reused from the DeckWerk fork); Pi bridge extension; external-change watcher;
-print CSS; `doc-agent` context/inspect/apply/comments/validate/new; demo report.
+lists, tables, code, KaTeX math, callouts, quotes, TOC, bibliography,
+dividers, cross-references and citations; native editable figure canvases
+with shape presets, style controls and smart connectors; block and inline
+range comments with Reply/Resolve/Delete/Send to agent; OpenCode + Pi agent
+link and Pi bridge extension; live collaboration (host/join, three-way merge,
+presence); external-change watcher; `doc-agent`
+context/inspect/apply/comments/bibliography/validate/new/export; demo report.
 
-Not yet: exact paginated preview / TOC page numbers / footnotes, inline range
-comments, collaboration, citations/DOCX/Markdown export, GitHub repo/remote
-(`origin` still points at the DeckWerk fork), full figure-canvas parity with
-DeckWerk (smart connectors, code/web toolbar insert, path editing), rich text
-table formatting.
+Still to do: Markdown/EPUB export, tracked changes, path-point editing in
+figures, and a dedicated DocWerk GitHub remote (`origin` still points at the
+DeckWerk fork).
 
 ## Development
 
 ```bash
 npm run typecheck
-npx vitest run test/docwerkCore.test.ts test/docwerkText.test.ts test/docwerkCli.test.ts
+npm run typecheck
+npx vitest run test/docwerkCore.test.ts test/docwerkText.test.ts test/docwerkCli.test.ts test/docwerkAdvanced.test.ts test/docwerkCollab.test.ts
 npx vitest run --config vitest.browser.config.ts test/docwerkDesktopBrowser.test.ts
 npm run build
 ```

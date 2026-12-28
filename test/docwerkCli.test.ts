@@ -125,6 +125,65 @@ describe('DocWerk agent CLI', () => {
     expect(JSON.parse((await run(['comments', dir, '--unresolved'])).out).comments).toHaveLength(0);
   });
 
+  it('anchors inline range comments with a quote', async () => {
+    const dir = await fixtureDir();
+    const added = JSON.parse((await run(['comments', dir, '--add', 'check this anchor', '--block', 'b-lead', '--quote', 'Figure 1'])).out) as {
+      commentId: string;
+      range: { quote: string; start: number; end: number };
+    };
+    expect(added.range).toMatchObject({ quote: 'Figure 1' });
+    expect(added.range.start).toBeGreaterThanOrEqual(0);
+    const listing = JSON.parse((await run(['comments', dir])).out) as { comments: Array<{ id: string; range?: { quote: string } }> };
+    expect(listing.comments.find((comment) => comment.id === added.commentId)?.range?.quote).toBe('Figure 1');
+  });
+
+  it('validates citations against the bibliography', async () => {
+    const dir = await fixtureDir();
+    const doc = (await loadDocFolder(dir)).doc;
+    const broken = { ...doc, blocks: [...doc.blocks, { id: 'b-cite', type: 'paragraph', html: 'A claim <span data-cite="missing2024">(Missing, 2024)</span>.' }] };
+    await writeFile(join(dir, 'doc.json'), JSON.stringify(broken), 'utf8');
+    const result = await run(['validate', dir]);
+    expect(result.code).toBe(1);
+    expect((JSON.parse(result.out) as { errors: string[] }).errors.join('\n')).toContain('unresolved citation “missing2024”');
+  });
+
+  it('reads and updates the bibliography', async () => {
+    const dir = await fixtureDir();
+    const added = await run(['bibliography', dir, '--add', JSON.stringify({ id: 'smith2024', authors: ['Jane Smith'], title: 'A Paper', year: '2024' })]);
+    expect(added.code).toBe(0);
+    type Bib = { references: Array<{ id: string; title?: string }>; cited: string[] };
+    let listing = JSON.parse((await run(['bibliography', dir])).out) as Bib;
+    expect(listing.references.map((entry) => entry.id)).toEqual(['smith2024']);
+    expect(listing.references[0]).toMatchObject({ title: 'A Paper' });
+    const doc = (await loadDocFolder(dir)).doc;
+    doc.blocks[1] = { ...doc.blocks[1]!, html: 'See <span data-cite="smith2024">(Smith, 2024)</span>.' } as typeof doc.blocks[number];
+    await saveDocFolder(dir, doc);
+    listing = JSON.parse((await run(['bibliography', dir])).out) as Bib;
+    expect(listing.cited).toEqual(['smith2024']);
+    const removed = await run(['bibliography', dir, '--remove', 'smith2024']);
+    expect(removed.code).toBe(0);
+    listing = JSON.parse((await run(['bibliography', dir])).out) as Bib;
+    expect(listing.references).toEqual([]);
+  });
+
+  it('exports standalone HTML and DOCX files', async () => {
+    const dir = await fixtureDir();
+    const outDir = await mkdtemp(join(tmpdir(), 'docwerk-export-'));
+    stops.push(() => rm(outDir, { recursive: true, force: true }));
+    const htmlFile = join(outDir, 'report.html');
+    const docxFile = join(outDir, 'report.docx');
+    const result = await run(['export', dir, '--html', htmlFile, '--docx', docxFile]);
+    expect(result.code).toBe(0);
+    const html = await readFile(htmlFile, 'utf8');
+    expect(html).toContain('<!doctype html>');
+    expect(html).toContain('id="block-b-h"');
+    expect(html).toContain('<svg');
+    expect(html).toContain('Section');
+    const docx = await readFile(docxFile);
+    expect(docx.subarray(0, 2).toString('utf8')).toBe('PK');
+    expect(docx.length).toBeGreaterThan(1000);
+  });
+
   it('reports invalid documents and unresolved references', async () => {
     const dir = await fixtureDir();
     const doc = (await loadDocFolder(dir)).doc;

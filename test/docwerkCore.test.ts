@@ -78,6 +78,20 @@ describe('DocWerk agent prompt', () => {
     expect(prompt).toContain('doc-agent');
   });
 
+  it('carries an inline quoted range into the agent annotation and prompt', () => {
+    const doc = fixture();
+    const annotation = buildDocAgentAnnotation({
+      doc,
+      docDir: '/tmp/demo',
+      blockId: 'b-p',
+      quote: 'Hello world',
+      thread: [],
+      comment: { author: 'You', text: 'double-check this' },
+    });
+    expect(annotation.quote).toBe('Hello world');
+    expect(formatDocAgentPrompt(annotation)).toContain('Quoted text: “Hello world”');
+  });
+
   it('reports figures with label and caption, and blocks outside any section cleanly', () => {
     const doc = fixture();
     const figure = buildDocAgentAnnotation({

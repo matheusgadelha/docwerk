@@ -9,6 +9,21 @@ import { CommentSchema, ElementSchema, type SlideElement } from './deck.js';
 
 export const DOC_VERSION = 1;
 
+/** Standard page sizes in CSS pixels at 96 dpi. */
+export const PAGE_SIZES = {
+  letter: { w: 816, h: 1056 },
+  a4: { w: 794, h: 1123 },
+} as const;
+
+export function pageDimensions(page: PageSettings): { w: number; h: number } {
+  return typeof page.size === 'string' ? PAGE_SIZES[page.size] : page.size;
+}
+
+export function pageCssSize(page: PageSettings): string {
+  if (typeof page.size === 'string') return page.size;
+  return `${page.size.w / 96}in ${page.size.h / 96}in`;
+}
+
 export const PageSizeSchema = z.union([
   z.enum(['letter', 'a4']),
   z.object({ w: z.number().positive(), h: z.number().positive() }),
@@ -104,6 +119,26 @@ export const DividerBlockSchema = BlockBase.extend({
   type: z.literal('divider'),
 });
 
+export const BibliographyBlockSchema = BlockBase.extend({
+  type: z.literal('bibliography'),
+  title: z.string().default('References'),
+});
+
+export const CitationSchema = z.object({
+  id: z.string().min(1),
+  type: z.enum(['article', 'book', 'web', 'report', 'chapter', 'other']).default('article'),
+  /** Full names, e.g. "Jane Smith" or "Smith, Jane". */
+  authors: z.array(z.string()).default([]),
+  title: z.string().default(''),
+  year: z.string().default(''),
+  container: z.string().optional(),
+  publisher: z.string().optional(),
+  volume: z.string().optional(),
+  pages: z.string().optional(),
+  url: z.string().optional(),
+  doi: z.string().optional(),
+});
+
 export const DocBlockSchema = z.discriminatedUnion('type', [
   HeadingBlockSchema,
   ParagraphBlockSchema,
@@ -116,6 +151,7 @@ export const DocBlockSchema = z.discriminatedUnion('type', [
   FigureBlockSchema,
   TocBlockSchema,
   DividerBlockSchema,
+  BibliographyBlockSchema,
 ]);
 
 export const DocSchema = z.object({
@@ -126,6 +162,7 @@ export const DocSchema = z.object({
   date: z.string().optional(),
   theme: z.string().default('theme.css'),
   page: PageSettingsSchema.default({ size: 'letter', margins: { top: 88, right: 88, bottom: 88, left: 88 } }),
+  bibliography: z.array(CitationSchema).default([]),
   blocks: z.array(DocBlockSchema).default([]),
 });
 
@@ -142,6 +179,8 @@ export type TableBlock = z.infer<typeof TableBlockSchema>;
 export type FigureBlock = z.infer<typeof FigureBlockSchema>;
 export type TocBlock = z.infer<typeof TocBlockSchema>;
 export type DividerBlock = z.infer<typeof DividerBlockSchema>;
+export type BibliographyBlock = z.infer<typeof BibliographyBlockSchema>;
+export type Citation = z.infer<typeof CitationSchema>;
 export type FigureCanvas = z.infer<typeof FigureCanvasSchema>;
 export type Doc = z.infer<typeof DocSchema>;
 export type DocComment = z.infer<typeof CommentSchema>;
@@ -196,6 +235,8 @@ export function blockPlainText(block: DocBlock): string {
       return [block.caption, block.label].filter(Boolean).join(' · ');
     case 'toc':
       return block.title;
+    case 'bibliography':
+      return block.title;
     case 'divider':
       return '';
   }
@@ -248,6 +289,8 @@ export function newBlock(type: DocBlock['type']): DocBlock {
       });
     case 'toc':
       return parseDocBlock({ id, type: 'toc', title: 'Contents' });
+    case 'bibliography':
+      return parseDocBlock({ id, type: 'bibliography', title: 'References' });
     case 'divider':
       return parseDocBlock({ id, type: 'divider' });
   }

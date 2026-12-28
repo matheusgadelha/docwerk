@@ -1,5 +1,18 @@
 import type { Doc, DocBlock, FigureBlock, FigureCanvas } from '@shared/doc.js';
 
+export interface CommentRangeAnchor {
+  quote: string;
+  prefix?: string;
+  suffix?: string;
+  start?: number;
+  end?: number;
+}
+
+export interface OpenCommentsOptions {
+  threadId?: string;
+  range?: CommentRangeAnchor;
+}
+
 export interface UpdateOptions {
   /** Persist/derive update without rerendering the whole document (live typing / figure drag). */
   render?: boolean;
@@ -15,6 +28,8 @@ export interface FocusRequest {
   col?: number;
   part?: 'caption' | 'main';
   where?: 'start' | 'end';
+  /** Character offset inside the block's prose, used after repagination. */
+  offset?: number;
 }
 
 export interface TransactOptions extends UpdateOptions {
@@ -28,8 +43,9 @@ export interface DocViewContext {
   checkpoint(): void;
   selectBlock(blockId: string | null): void;
   updateBlock(block: DocBlock, options?: UpdateOptions & { focus?: FocusRequest }): void;
+  patchBlock(blockId: string, updater: (block: DocBlock) => DocBlock, options?: UpdateOptions & { focus?: FocusRequest }): void;
   transact(mutate: (doc: Doc) => void, options?: TransactOptions): void;
-  openComments(blockId: string, anchor: DOMRect): void;
+  openComments(blockId: string, anchor: DOMRect, options?: OpenCommentsOptions): void;
   editingFigureId: string | null;
   setFigureEditing(blockId: string | null): void;
   changeFigure(blockId: string, canvas: FigureCanvas, options?: UpdateOptions): void;

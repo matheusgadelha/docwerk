@@ -17,6 +17,8 @@ export interface DocAgentAnnotation {
   doc: { title: string; dir: string | null };
   section: { blockId: string | null; number: string; title: string };
   block: { id: string; type: string; excerpt: string; label?: string };
+  /** Exact text selected for an inline range comment, when there is one. */
+  quote?: string;
   thread: DocAgentMessage[];
   comment: DocAgentMessage;
 }
@@ -39,6 +41,7 @@ export function buildDocAgentAnnotation(input: {
   doc: Doc;
   docDir: string | null;
   blockId: string;
+  quote?: string;
   thread: readonly { author: string; text: string }[];
   comment: { author: string; text: string };
 }): DocAgentAnnotation {
@@ -58,6 +61,7 @@ export function buildDocAgentAnnotation(input: {
       ...(block.type === 'figure' && block.label ? { label: block.label } : {}),
       ...(block.type === 'table' && block.label ? { label: block.label } : {}),
     },
+    ...(input.quote ? { quote: input.quote } : {}),
     thread: thread.map((message) => ({ author: message.author, text: message.text })),
     comment: { author: comment.author, text: comment.text },
   };
@@ -73,6 +77,7 @@ export function formatDocAgentPrompt(annotation: DocAgentAnnotation): string {
   const kind = annotation.block.type === 'paragraph' || annotation.block.type === 'heading' ? '' : ` (${annotation.block.type})`;
   lines.push(`Block: ${annotation.block.id}${kind}${annotation.block.label ? `, label ${annotation.block.label}` : ''}.`);
   if (annotation.block.excerpt) lines.push(`Text: “${annotation.block.excerpt}”`);
+  if (annotation.quote) lines.push(`Quoted text: “${annotation.quote}”`);
   if (annotation.doc.dir) lines.push(`Document folder: ${annotation.doc.dir}`);
 
   if (annotation.thread.length > 0) {

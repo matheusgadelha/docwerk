@@ -9,7 +9,7 @@ import {
   requestAgentLinkConnect,
   sendAgentPromptText,
 } from '../editor/agentLinkSession.js';
-import type { DocViewContext } from './context.js';
+import type { CommentRangeAnchor, DocViewContext, OpenCommentsOptions } from './context.js';
 
 interface CommentThread {
   root: DocComment;
@@ -32,8 +32,15 @@ function threadsOf(comments: DocComment[] | undefined): CommentThread[] {
   return threads;
 }
 
-function newComment(text: string): DocComment {
-  return { id: makeCommentId(), author: 'You', text, ts: new Date().toISOString(), resolved: false };
+function newComment(text: string, range?: CommentRangeAnchor): DocComment {
+  return {
+    id: makeCommentId(),
+    author: 'You',
+    text,
+    ts: new Date().toISOString(),
+    resolved: false,
+    ...(range ? { range: { ...range } } : {}),
+  };
 }
 
 function blockKindLabel(block: DocBlock): string {
@@ -48,6 +55,7 @@ function blockKindLabel(block: DocBlock): string {
     case 'math': return 'math block';
     case 'figure': return 'figure';
     case 'toc': return 'table of contents';
+    case 'bibliography': return 'bibliography';
     case 'divider': return 'divider';
   }
 }
@@ -65,6 +73,8 @@ function formatWhen(iso: string): string {
 export class DocComments {
   private pop: HTMLElement | null = null;
   private blockId: string | null = null;
+  private threadId: string | null = null;
+  private pendingRange: CommentRangeAnchor | null = null;
   private note: HTMLElement | null = null;
   private noteTimer: number | null = null;
   private readonly ctx: DocViewContext;
@@ -84,8 +94,8 @@ export class DocComments {
     this.ctx = ctx;
   }
 
-  open(blockId: string, anchor: DOMRect): void {
-    if (this.pop && this.blockId === blockId) {
+  open(blockId: string, anchor: DOMRect, options: OpenCommentsOptions = {}): void {
+    if (this.pop && this.blockId === blockId && this.threadId === (options.threadId ?? null) && !options.range) {
       this.close();
       return;
     }
@@ -93,6 +103,8 @@ export class DocComments {
     const block = this.ctx.doc.blocks.find((candidate) => candidate.id === blockId);
     if (!block) return;
     this.blockId = blockId;
+    this.threadId = options.threadId ?? null;
+    this.pendingRange = options.range ?? null;
     const pop = document.createElement('div');
     pop.className = 'comments-popover';
     pop.id = 'comments-popover';
@@ -107,8 +119,8 @@ export class DocComments {
       document.addEventListener('pointerdown', this.onOutside, true);
       document.addEventListener('keydown', this.onKey, true);
     }, 0);
-    // Focus the new-comment box.
-    pop.querySelector<HTMLTextAreaElement>('.comments-new textarea')?.focus();
+    // Focus the new-comment box unless we opened a specific thread.
+    if (!this.threadId) pop.querySelector<HTMLTextAreaElement>('.comments-new textarea')?.focus();
   }
 
   close(): void {
@@ -116,6 +128,8 @@ export class DocComments {
     this.pop.remove();
     this.pop = null;
     this.blockId = null;
+    this.threadId = null;
+    this.pendingRange = null;
     this.note = null;
     if (this.noteTimer !== null) {
       window.clearTimeout(this.noteTimer);
@@ -139,7 +153,7 @@ export class DocComments {
     return this.ctx.doc.blocks.find((candidate) => candidate.id === this.blockId) ?? null;
   }
 
-  private mutate(label: string, change: (comments: DocComment[]) => DocComment[]): void {
+  private mutate(_label: string, change: (comments: DocComment[]) => DocComment[]): void {
     if (!this.blockId) return;
     const blockId = this.blockId;
     this.ctx.transact((draft: Doc) => {
@@ -147,7 +161,6 @@ export class DocComments {
       if (block) block.comments = change(block.comments ?? []);
     }, { history: true, render: true });
     this.refresh();
-    void label;
   }
 
   private showNote(text: string, kind: 'info' | 'error' = 'info'): void {
@@ -178,13 +191,15 @@ export class DocComments {
     if (!blockId) return false;
     const block = this.block();
     if (!block) return false;
-    const comment = newComment(text);
+    const range = this.pendingRange ?? thread.find((entry) => entry.range)?.range ?? undefined;
+    const comment = newComment(text, range);
     let prompt: string;
     try {
       prompt = formatDocAgentPrompt(buildDocAgentAnnotation({
         doc: this.ctx.doc,
         docDir: this.ctx.doc.blocks.length >= 0 ? currentDocDir(this.ctx) : null,
         blockId,
+        ...(range?.quote ? { quote: range.quote } : {}),
         thread: thread.map((entry) => ({ author: entry.author, text: entry.text })),
         comment,
       }));
@@ -194,6 +209,7 @@ export class DocComments {
       return false;
     }
     clearDraft();
+    this.pendingRange = null;
     this.ctx.transact((draft: Doc) => {
       const target = draft.blocks.find((candidate) => candidate.id === blockId);
       if (!target) return;
@@ -313,30 +329,35 @@ export class DocComments {
     this.note.className = 'comments-note';
     if (this.note.parentElement !== pop && !this.note.textContent) this.note.hidden = true;
 
+    const pending = this.pendingRange;
+    const placeholder = pending
+      ? `Comment on “${pending.quote.length > 48 ? `${pending.quote.slice(0, 47)}…` : pending.quote}”`
+      : `Comment on this ${blockKindLabel(block)}…`;
     const newComposer = this.composer(
-      `Comment on this ${blockKindLabel(block)}…`,
+      placeholder,
       'Comment',
-      (text, clear) => {
-        void clear;
-        this.mutate('Add comment', (comments) => [...comments, newComment(text)]);
+      (text) => {
+        const range = this.pendingRange ?? undefined;
+        this.pendingRange = null;
+        this.mutate('Add comment', (comments) => [...comments, newComment(text, range)]);
       },
-      (text, clear) => {
-        return this.sendToAgent(text, clear, threads.length ? this.flatThread() : []);
-      },
+      (text, clear) => this.sendToAgent(text, clear, threads.flatMap((thread) => [thread.root, ...thread.replies])),
       false,
     );
     newComposer.classList.add('comments-new');
     pop.append(header, list, this.note, newComposer);
     this.note = pop.querySelector<HTMLElement>('.comments-note');
-  }
-
-  private flatThread(): DocComment[] {
-    return [];
+    if (this.threadId) {
+      const focused = list.querySelector<HTMLElement>(`[data-thread-id="${CSS.escape(this.threadId)}"]`);
+      focused?.classList.add('focused');
+      focused?.scrollIntoView({ block: 'nearest' });
+    }
   }
 
   private threadCard(thread: CommentThread): HTMLElement {
     const card = document.createElement('div');
     card.className = `cthread${thread.root.resolved ? ' resolved' : ''}`;
+    card.dataset.threadId = thread.root.id;
     const head = document.createElement('div');
     head.className = 'cthread-head';
     const spacer = document.createElement('span');
@@ -356,6 +377,13 @@ export class DocComments {
     }, 'ui-icon-button cthread-delete');
     head.append(spacer, resolve, remove);
     card.append(head);
+    if (thread.root.range?.quote) {
+      const quote = document.createElement('div');
+      quote.className = 'comment-quote';
+      quote.textContent = `“${thread.root.range.quote}”`;
+      quote.title = 'Anchored to this text in the document';
+      card.append(quote);
+    }
     for (const message of [thread.root, ...thread.replies]) {
       const row = document.createElement('div');
       row.className = 'cmsg';

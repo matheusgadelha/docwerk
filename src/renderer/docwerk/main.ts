@@ -1,35 +1,37 @@
 import 'katex/dist/katex.min.css';
 import './style.css';
-import type { Doc, DocBlock, FigureBlock, TableBlock } from '@shared/doc.js';
-import { blockPlainText, emptyDoc, makeBlockId, newBlock, parseDocBlock } from '@shared/doc.js';
+import type { Citation, Doc, DocBlock, FigureBlock, TableBlock } from '@shared/doc.js';
+import { blockPlainText, emptyDoc, makeBlockId, newBlock, pageCssSize, pageDimensions, parseDocBlock } from '@shared/doc.js';
 import { docOutline } from '@shared/docRefs.js';
-import type { DocApi, DocSessionState } from '@shared/docIpc.js';
+import { citationLabel } from '@shared/docCitations.js';
+import type { DocApi, DocCollabHostResult, DocExportDocxInput, DocExportFigure, DocSessionState } from '@shared/docIpc.js';
+import { figureToSvg } from '@shared/docFigures.js';
 import { AgentPanel } from '../editor/agentPanel.js';
 import { AgentLinkCard } from '../editor/agentLinkCard.js';
 import { installAgentLink, setAgentLinkConnectRequest } from '../editor/agentLinkSession.js';
 import {
   AGENT_ICON,
+  COMMENT_ICON,
   COPY_ICON,
   DOWN_ICON,
+  EXPORT_ICON,
   FILE_ICON,
   PENCIL_ICON,
   PLUS_ICON,
-  PRINT_ICON,
+  SHARE_ICON,
   TRASH_ICON,
   UP_ICON,
   iconButton,
 } from '../editor/icons.js';
-import { renderDocumentBlocks, applyReferences, focusRequestedBlock } from './blocks.js';
+import { renderDocumentBlocks, applyReferences, applyCommentHighlights, focusRequestedBlock, captureDocumentFocus } from './blocks.js';
+import { renderPaginatedBlocks } from './pages.js';
 import { DocComments, setCommentDocDir } from './comments.js';
+import { DocCollabClient } from './collab.js';
+import { CollabPanel } from './collabPanel.js';
 import { formatInline } from './text.js';
-import type { DocViewContext, FocusRequest, UpdateOptions } from './context.js';
+import type { CommentRangeAnchor, DocViewContext, FocusRequest, UpdateOptions } from './context.js';
 
 const api = (window as unknown as { api: DocApi }).api;
-
-const PAGE_SIZES = {
-  letter: { w: 816, h: 1056 },
-  a4: { w: 794, h: 1123 },
-} as const;
 
 let dir: string | null = null;
 let doc: Doc = emptyDoc();
@@ -43,6 +45,99 @@ let saving = false;
 let saveTimer: number | null = null;
 let statusMessage: string | null = null;
 let statusTimer: number | null = null;
+let viewMode: 'pages' | 'flow' = 'pages';
+let pageCount = 0;
+let repaginateTimer: number | null = null;
+
+interface PendingSelection {
+  blockId: string;
+  range: CommentRangeAnchor;
+  rect: { left: number; top: number; right: number; bottom: number; width: number; height: number };
+}
+let lastSelection: PendingSelection | null = null;
+let lastCaret: { blockId: string; host: HTMLElement; range: Range } | null = null;
+let lastHeadingPages = new Map<string, number>();
+let lastFootnoteCount = 0;
+let hosting: DocCollabHostResult | null = null;
+let collab: DocCollabClient | null = null;
+let collabPanel: CollabPanel | null = null;
+let shareButton: HTMLButtonElement | null = null;
+let collabWasConnected = false;
+let citePopover: HTMLElement | null = null;
+
+function describeSelection(): PendingSelection | null {
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null;
+  const range = selection.getRangeAt(0);
+  if (!page.contains(range.commonAncestorContainer)) return null;
+  const startEl = range.startContainer.nodeType === Node.ELEMENT_NODE
+    ? (range.startContainer as HTMLElement)
+    : range.startContainer.parentElement;
+  const host = startEl?.closest<HTMLElement>('[data-doc-edit="true"][contenteditable="true"]');
+  if (!host || !page.contains(host)) return null;
+  const wrapper = host.closest<HTMLElement>('[data-block-id]');
+  const blockId = wrapper?.dataset.blockId;
+  if (!blockId) return null;
+  const quote = selection.toString();
+  if (!quote.trim()) return null;
+  const text = host.textContent ?? '';
+  const before = document.createRange();
+  before.selectNodeContents(host);
+  before.setEnd(range.startContainer, range.startOffset);
+  const start = before.toString().length;
+  const end = start + quote.length;
+  const rect = range.getBoundingClientRect();
+  const fallback = host.getBoundingClientRect();
+  const box = rect.width || rect.height ? rect : fallback;
+  return {
+    blockId,
+    range: {
+      quote,
+      prefix: text.slice(Math.max(0, start - 24), start),
+      suffix: text.slice(end, end + 24),
+      start,
+      end,
+    },
+    rect: { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height },
+  };
+}
+
+function describeCaret(): { blockId: string; host: HTMLElement; range: Range } | null {
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount === 0) return null;
+  const range = selection.getRangeAt(0);
+  if (!page.contains(range.startContainer) || !page.contains(range.endContainer)) return null;
+  const startEl = range.startContainer.nodeType === Node.ELEMENT_NODE
+    ? (range.startContainer as HTMLElement)
+    : range.startContainer.parentElement;
+  const host = startEl?.closest<HTMLElement>('[data-doc-edit="true"][contenteditable="true"]');
+  if (!host || !page.contains(host)) return null;
+  const wrapper = host.closest<HTMLElement>('[data-block-id]');
+  if (!wrapper?.dataset.blockId) return null;
+  return { blockId: wrapper.dataset.blockId, host, range: range.cloneRange() };
+}
+
+document.addEventListener('selectionchange', () => {
+  const described = describeSelection();
+  if (described) lastSelection = described;
+  const caret = describeCaret();
+  if (caret) lastCaret = caret;
+});
+
+function openCommentForSelection(): void {
+  const current = describeSelection() ?? lastSelection;
+  if (current && doc.blocks.some((block) => block.id === current.blockId)) {
+    lastSelection = current;
+    ctx.openComments(current.blockId, current.rect as DOMRect, { range: current.range });
+    return;
+  }
+  if (selectedBlockId) {
+    const wrapper = page.querySelector<HTMLElement>(`.block[data-block-id="${CSS.escape(selectedBlockId)}"]`);
+    if (wrapper) ctx.openComments(selectedBlockId, wrapper.getBoundingClientRect());
+    return;
+  }
+  setStatusMessage('Select text or a block to comment on');
+}
 
 const page = document.getElementById('doc-page') as HTMLElement;
 const themeStyle = document.getElementById('doc-theme') as HTMLStyleElement;
@@ -64,8 +159,9 @@ const ctx: DocViewContext = {
   checkpoint,
   selectBlock,
   updateBlock,
+  patchBlock,
   transact,
-  openComments: (blockId, anchor) => comments?.open(blockId, anchor),
+  openComments: (blockId, anchor, options) => comments?.open(blockId, anchor, options),
   get editingFigureId() { return editingFigureId; },
   setFigureEditing,
   changeFigure,
@@ -120,7 +216,16 @@ function updateBlock(block: DocBlock, options: UpdateOptions & { focus?: FocusRe
   scheduleSave();
   if (block.type === 'heading') renderOutline();
   updateStatus();
+  scheduleRepaginate();
   if (options.focus) focusRequestedBlock(page, options.focus);
+}
+
+function patchBlock(blockId: string, updater: (block: DocBlock) => DocBlock, options: UpdateOptions & { focus?: FocusRequest } = {}): void {
+  const current = doc.blocks.find((candidate) => candidate.id === blockId);
+  if (!current) return;
+  const next = updater(current);
+  if (jsonEqual(current, next)) return;
+  updateBlock(next, options);
 }
 
 function changeFigure(blockId: string, canvas: FigureBlock['canvas'], options: UpdateOptions = {}): void {
@@ -227,6 +332,7 @@ function redo(): void {
 
 function scheduleSave(delay = 350): void {
   dirty = true;
+  collab?.schedulePush(doc);
   updateStatus();
   if (saveTimer !== null) window.clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => {
@@ -235,25 +341,42 @@ function scheduleSave(delay = 350): void {
   }, delay);
 }
 
+let saveQueued = false;
 async function flushSave(): Promise<void> {
   if (!dir) return;
   if (saveTimer !== null) {
     window.clearTimeout(saveTimer);
     saveTimer = null;
   }
-  if (saving) return;
+  if (saving) {
+    saveQueued = true;
+    return;
+  }
   saving = true;
+  // Snapshot: live edits mutate `doc` in place, so the sent reference would
+  // otherwise look unchanged after a keystroke raced the save.
+  const sent = structuredClone(doc);
   updateStatus();
   try {
-    const saved = await api.saveDoc(doc);
-    doc = saved;
-    dirty = false;
-    setStatusMessage(`Saved to ${dir}`);
+    const saved = await api.saveDoc(sent);
+    if (jsonEqual(doc, sent)) {
+      doc = saved;
+      dirty = false;
+      setStatusMessage(`Saved to ${dir}`);
+    } else {
+      // Edits landed while the write was in flight; keep them and save again.
+      dirty = true;
+      saveQueued = true;
+    }
   } catch (error) {
     setStatusMessage(error instanceof Error ? error.message : String(error));
   } finally {
     saving = false;
     updateStatus();
+    if (saveQueued && dir) {
+      saveQueued = false;
+      scheduleSave(150);
+    }
   }
 }
 
@@ -262,8 +385,18 @@ async function openDocument(): Promise<void> {
   if (state) loadState(state);
 }
 
+function stopCollabSession(): void {
+  collab?.disconnect(true);
+  collabPanel?.update();
+  if (hosting) {
+    hosting = null;
+    void api.collabStop();
+  }
+}
+
 function loadState(state: DocSessionState | null): void {
   if (!state) {
+    stopCollabSession();
     dir = null;
     doc = emptyDoc();
     themeCss = '';
@@ -277,6 +410,7 @@ function loadState(state: DocSessionState | null): void {
     renderWelcome();
     return;
   }
+  if (dir !== state.dir) stopCollabSession();
   dir = state.dir;
   doc = state.doc;
   themeCss = state.themeCss;
@@ -285,6 +419,7 @@ function loadState(state: DocSessionState | null): void {
   selectedBlockId = null;
   editingFigureId = null;
   dirty = false;
+  if (repaginateTimer !== null) { window.clearTimeout(repaginateTimer); repaginateTimer = null; }
   comments?.close();
   setCommentDocDir(dir);
   applyTheme();
@@ -299,7 +434,7 @@ function applyTheme(): void {
 }
 
 function applyPageCss(): void {
-  const size = typeof doc.page.size === 'string' ? PAGE_SIZES[doc.page.size] : doc.page.size;
+  const size = pageDimensions(doc.page);
   const root = document.documentElement.style;
   root.setProperty('--page-width', `${size.w}px`);
   root.setProperty('--page-height', `${size.h}px`);
@@ -307,10 +442,8 @@ function applyPageCss(): void {
   root.setProperty('--margin-right', `${doc.page.margins.right}px`);
   root.setProperty('--margin-bottom', `${doc.page.margins.bottom}px`);
   root.setProperty('--margin-left', `${doc.page.margins.left}px`);
-  const sizeCss = typeof doc.page.size === 'string'
-    ? doc.page.size
-    : `${doc.page.size.w / 96}in ${doc.page.size.h / 96}in`;
-  printStyle.textContent = `@page { size: ${sizeCss}; margin: ${doc.page.margins.top}px ${doc.page.margins.right}px ${doc.page.margins.bottom}px ${doc.page.margins.left}px; }`;
+  // Pages carry their own margins; the print sheet has no extra @page margin.
+  printStyle.textContent = `@page { size: ${pageCssSize(doc.page)}; margin: 0; }`;
 }
 
 function setStatus(message: string): void {
@@ -336,11 +469,41 @@ function wordCount(): number {
 }
 
 function updateStatus(): void {
-  statusLeft.textContent = statusMessage ?? `${wordCount()} words`;
+  statusLeft.textContent = statusMessage ?? `${wordCount()} words${viewMode === 'pages' ? ` · ${pageCount} page${pageCount === 1 ? '' : 's'}${lastFootnoteCount ? ` · ${lastFootnoteCount} footnote${lastFootnoteCount === 1 ? '' : 's'}` : ''}` : ''}`;
   statusRight.textContent = !dir ? 'No document open' : saving ? 'Saving…' : dirty ? 'Unsaved changes' : 'Saved';
 }
 
 // --- rendering -------------------------------------------------------------
+
+
+function renderRemotePresence(): void {
+  for (const badge of page.querySelectorAll('.remote-presence')) badge.remove();
+  if (!collab || collab.state !== 'connected') return;
+  for (const peer of collab.peers) {
+    if (peer.clientId === collab.clientId || !peer.blockId) continue;
+    const wrapper = page.querySelector<HTMLElement>(`.block[data-block-id="${CSS.escape(peer.blockId)}"]`);
+    if (!wrapper) continue;
+    const badge = document.createElement('span');
+    badge.className = 'remote-presence';
+    badge.textContent = peer.name;
+    badge.style.background = peer.color;
+    badge.title = `${peer.name} is looking here`;
+    wrapper.append(badge);
+  }
+}
+
+function adoptRemoteDoc(next: Doc, info: { from: string; label?: string; conflicts: number }): void {
+  doc = next;
+  if (selectedBlockId && !doc.blocks.some((block) => block.id === selectedBlockId)) selectedBlockId = null;
+  if (editingFigureId && !doc.blocks.some((block) => block.id === editingFigureId)) editingFigureId = null;
+  renderDoc();
+  scheduleSave(250);
+  if (info.conflicts > 0) {
+    setStatusMessage(`Merged collaboration edits (${info.conflicts} conflict${info.conflicts === 1 ? '' : 's'})`);
+  } else if (info.from !== 'server') {
+    setStatusMessage(`Updated from ${collab?.peerName(info.from) ?? 'collaborator'}`);
+  }
+}
 
 function renderDoc(focus?: FocusRequest): void {
   applyTheme();
@@ -349,22 +512,57 @@ function renderDoc(focus?: FocusRequest): void {
     renderWelcome();
     return;
   }
+  const preservedFocus = focus ?? captureDocumentFocus(page);
   document.title = `DocWerk — ${doc.title}`;
   docTitleEl.textContent = doc.title;
   page.hidden = false;
-  renderDocumentBlocks(page, ctx);
-  applyReferences(page, doc);
+  if (viewMode === 'pages') {
+    page.classList.add('pages-mode');
+    page.classList.remove('doc');
+    const result = renderPaginatedBlocks(page, ctx);
+    pageCount = result.pageCount;
+    lastHeadingPages = result.headingPages;
+    lastFootnoteCount = result.footnoteCount;
+  } else {
+    page.classList.remove('pages-mode');
+    page.classList.add('doc');
+    pageCount = 1;
+    renderDocumentBlocks(page, ctx);
+    applyReferences(page, doc);
+    applyCommentHighlights(page, doc, ctx);
+  }
   markSelection();
+  renderRemotePresence();
   renderOutline();
   renderInspector();
   comments?.refresh();
   updateStatus();
   agentPanel.setConnectCommand(dir);
-  if (focus) requestAnimationFrame(() => focusRequestedBlock(page, focus));
+  if (preservedFocus) requestAnimationFrame(() => focusRequestedBlock(page, preservedFocus));
+}
+
+function scheduleRepaginate(): void {
+  if (viewMode !== 'pages' || !dir || editingFigureId) return;
+  if (repaginateTimer !== null) window.clearTimeout(repaginateTimer);
+  repaginateTimer = window.setTimeout(() => {
+    repaginateTimer = null;
+    if (!dir || viewMode !== 'pages') return;
+    renderDoc();
+  }, 450);
+}
+
+function setViewMode(mode: 'pages' | 'flow'): void {
+  if (viewMode === mode) return;
+  viewMode = mode;
+  const focus = captureDocumentFocus(page);
+  renderDoc(focus ?? undefined);
+  renderToolbarState();
 }
 
 function renderWelcome(): void {
   page.hidden = false;
+  page.classList.remove('pages-mode');
+  page.classList.add('doc');
   page.replaceChildren();
   const card = document.createElement('div');
   card.className = 'welcome-card';
@@ -402,6 +600,7 @@ function selectBlock(blockId: string | null): void {
   selectedBlockId = blockId;
   markSelection();
   renderInspector();
+  collab?.sendPresence(blockId);
 }
 
 function renderOutline(): void {
@@ -600,6 +799,17 @@ function renderInspector(): void {
     case 'toc':
       section.append(textField('Title', block.title, (value) => updateBlock({ ...block, title: value || 'Contents' })));
       break;
+    case 'bibliography': {
+      section.append(textField('Title', block.title, (value) => updateBlock({ ...block, title: value || 'References' })));
+      const refsLink = document.createElement('button');
+      refsLink.type = 'button';
+      refsLink.className = 'insp-link-button';
+      refsLink.textContent = 'Edit references…';
+      refsLink.title = 'Show the document reference list';
+      refsLink.addEventListener('click', () => selectBlock(null));
+      section.append(refsLink);
+      break;
+    }
     default:
       break;
   }
@@ -614,6 +824,77 @@ function renderInspector(): void {
   openDocInspector.addEventListener('click', () => selectBlock(null));
   docSection.append(openDocInspector);
   inspectorHost.append(docSection);
+}
+
+
+function renderReferencesInspector(host: HTMLElement): void {
+  const section = inspectorSection('References');
+  const entries = doc.bibliography ?? [];
+  const list = document.createElement('div');
+  list.className = 'refs-list';
+  if (entries.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'panel-empty';
+    empty.textContent = 'No references yet. Use Cite or add one below.';
+    list.append(empty);
+  }
+  entries.forEach((entry, index) => {
+    const card = document.createElement('div');
+    card.className = 'ref-card';
+    const head = document.createElement('div');
+    head.className = 'ref-card-head';
+    const label = document.createElement('span');
+    label.className = 'ref-key';
+    label.textContent = entry.id;
+    const remove = iconButton(TRASH_ICON, 'Delete reference', () => {
+      transact((draft) => { draft.bibliography.splice(index, 1); });
+    }, 'ui-icon-button insp-danger');
+    head.append(label, remove);
+    card.append(head);
+    const update = (patch: Partial<Citation>): void => {
+      transact((draft) => {
+        const target = draft.bibliography.find((candidate) => candidate.id === entry.id);
+        if (target) Object.assign(target, patch);
+      });
+    };
+    const compactField = (labelText: string, value: string, onCommit: (next: string) => void, placeholder = ''): HTMLElement => {
+      const row = document.createElement('label');
+      row.className = 'ref-field';
+      const span = document.createElement('span');
+      span.textContent = labelText;
+      const input = document.createElement('input');
+      input.value = value;
+      input.placeholder = placeholder;
+      input.addEventListener('keydown', (event) => event.stopPropagation());
+      input.addEventListener('change', () => onCommit(input.value.trim()));
+      row.append(span, input);
+      return row;
+    };
+    card.append(
+      compactField('Authors', entry.authors.join(', '), (value) => update({ authors: value.split(',').map((name) => name.trim()).filter(Boolean) })),
+      compactField('Title', entry.title, (value) => update({ title: value })),
+      compactField('Year', entry.year, (value) => update({ year: value })),
+      compactField('Container', entry.container ?? '', (value) => update({ container: value || undefined })),
+      compactField('Publisher', entry.publisher ?? '', (value) => update({ publisher: value || undefined })),
+      compactField('URL', entry.url ?? '', (value) => update({ url: value || undefined })),
+      compactField('DOI', entry.doi ?? '', (value) => update({ doi: value || undefined })),
+    );
+    list.append(card);
+  });
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.className = 'insp-button';
+  add.textContent = 'Add reference';
+  add.title = 'Add an uncited reference to the bibliography';
+  add.addEventListener('click', () => {
+    transact((draft) => {
+      let n = draft.bibliography.length + 1;
+      while (draft.bibliography.some((entry) => entry.id === `ref-${n}`)) n += 1;
+      draft.bibliography.push({ id: `ref-${n}`, type: 'article', authors: [], title: '', year: '' });
+    });
+  });
+  section.append(list, add);
+  host.append(section);
 }
 
 function renderDocumentInspector(): void {
@@ -674,6 +955,222 @@ function renderDocumentInspector(): void {
   });
   themeSection.append(textarea, apply);
   inspectorHost.append(themeSection);
+  renderReferencesInspector(inspectorHost);
+}
+
+
+// --- export -----------------------------------------------------------------
+
+const EXPORT_PAGE_CSS = `
+* { box-sizing: border-box; }
+body { margin: 0; background: #e9e6df; }
+#doc-page.pages-mode { display: flex; flex-direction: column; align-items: center; gap: 26px; padding: 24px 12px; }
+.doc-sheet { position: relative; flex: none; overflow: hidden; border-radius: 2px; box-shadow: 0 12px 40px rgb(0 0 0 / 22%); -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.doc-sheet .page-body { position: relative; display: flex; flex-direction: column; min-height: 0; }
+.page-flow { flex: 1 1 auto; min-height: 0; overflow: hidden; }
+.page-notes { flex: none; margin-top: 10px; padding-top: 7px; border-top: 1px solid rgb(20 24 33 / 18%); color: #4b5565; font-size: 11.5px; line-height: 1.42; }
+.page-notes[hidden] { display: none; }
+.page-footnote { display: flex; gap: 6px; }
+.page-footnote-number { flex: none; font-weight: 600; }
+.page-number { position: absolute; right: 0; bottom: calc(var(--margin-bottom) * 0.38); left: 0; color: #7b8494; font-size: 11px; letter-spacing: 0.04em; text-align: center; }
+.doc-sheet .block { position: relative; display: flow-root; }
+.doc-sheet .heading-row > h1, .doc-sheet .heading-row > h2, .doc-sheet .heading-row > h3, .doc-sheet .heading-row > h4 { flex: 1; min-width: 0; }
+.doc-sheet .doc-list { margin: 12px 0; padding-left: 28px; }
+.doc-sheet .doc-list li { margin: 4px 0; }
+.doc-sheet .list-item-host { min-height: 1em; }
+.doc-sheet .callout-label { font-weight: 700; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; margin-bottom: 4px; }
+.doc-sheet .figure-block { margin: 24px 0; }
+.doc-sheet .figure-view { position: relative; }
+.doc-sheet .figure-stage { position: relative; width: 100%; overflow: hidden; border-radius: 14px; }
+.doc-sheet .figure-canvas { position: absolute; left: 0; top: 0; transform-origin: top left; overflow: hidden; }
+.doc-sheet .fig-el { position: absolute; user-select: none; }
+.doc-sheet .fig-el svg { pointer-events: none; }
+.doc-sheet .code-block { margin: 18px 0; border-radius: 12px; overflow: hidden; background: #111827; }
+.doc-sheet .code-export-lang { display: block; padding: 6px 10px; background: #0b1220; border-bottom: 1px solid rgba(148, 163, 184, 0.14); color: #94a3b8; font: 500 11px ui-monospace, Menlo, monospace; }
+.doc-sheet .code-export { margin: 0; padding: 14px 16px; overflow: visible; border-radius: 0; background: #111827; color: #e5e7eb; font: 13.5px/1.55 "SF Mono", ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; }
+.doc-sheet .math-export { padding: 12px; text-align: center; font: italic 16px/1.5 Georgia, serif; }
+.doc-sheet .caption-number { font-weight: 600; }
+.doc-sheet .figure-caption, .doc-sheet .table-caption { margin-top: 8px; color: #5c6475; font-size: 13.5px; line-height: 1.45; }
+.doc-sheet .code-caption { padding: 6px 16px 10px; color: #94a3b8; font-size: 12px; }
+.doc-sheet .heading-row { display: flex; align-items: baseline; gap: 10px; }
+.doc-sheet .heading-number { flex: 0 0 auto; min-width: 2.2em; color: #a89c83; font: 500 0.62em/1.2 ui-monospace, monospace; text-align: right; }
+.doc-sheet .toc a { display: flex; align-items: baseline; gap: 8px; }
+.doc-sheet .toc-entry-title { flex: 1; min-width: 0; }
+.doc-sheet .toc-page { flex: none; font-variant-numeric: tabular-nums; }
+@media print {
+  @page { margin: 0; }
+  body { background: #fff; }
+  #doc-page.pages-mode { display: block; padding: 0; }
+  .doc-sheet { margin: 0 auto; border-radius: 0; box-shadow: none; break-after: page; page-break-after: always; }
+  .doc-sheet:last-child { break-after: auto; page-break-after: always; }
+}
+`;
+
+function ensurePagesLayout(): void {
+  if (viewMode === 'pages') return;
+  viewMode = 'pages';
+  renderDoc();
+  renderToolbarState();
+}
+
+async function assetToDataUrl(src: string): Promise<string | null> {
+  try {
+    const response = await fetch(ctx.assetUrl(src));
+    if (!response.ok) return null;
+    const blob = await response.blob();
+    return await new Promise<string | null>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function svgToPngBase64(svg: string, width: number, height: number): Promise<string | null> {
+  try {
+    const image = new Image();
+    image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    await image.decode();
+    const scale = Math.min(2, 1600 / Math.max(1, width));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    const context = canvas.getContext('2d');
+    if (!context) return null;
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/png');
+    return dataUrl.slice(dataUrl.indexOf(',') + 1);
+  } catch {
+    return null;
+  }
+}
+
+async function collectFigureImages(): Promise<Record<string, DocExportFigure>> {
+  const out: Record<string, DocExportFigure> = {};
+  for (const block of doc.blocks) {
+    if (block.type !== 'figure') continue;
+    const dataUrls = new Map<string, string>();
+    for (const element of block.canvas.elements) {
+      if (element.type !== 'image' || dataUrls.has(element.src)) continue;
+      const dataUrl = await assetToDataUrl(element.src);
+      if (dataUrl) dataUrls.set(element.src, dataUrl);
+    }
+    const svg = figureToSvg(block.canvas, { resolveImage: (src) => dataUrls.get(src) });
+    const pngBase64 = await svgToPngBase64(svg, block.canvas.w, block.canvas.h);
+    out[block.id] = { svg, ...(pngBase64 ? { pngBase64 } : {}) };
+  }
+  return out;
+}
+
+function buildStandaloneHtml(): string {
+  const clone = page.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll('.block-gutter, .figure-edit-button, .fig-toolbar, .fig-props, .fig-handle, .fig-port, .fig-overlays, .figure-label, .comments-popover').forEach((node) => node.remove());
+  clone.querySelectorAll('mark.comment-highlight').forEach((mark) => mark.replaceWith(...[...mark.childNodes]));
+  clone.querySelectorAll<HTMLElement>('[contenteditable]').forEach((node) => {
+    node.removeAttribute('contenteditable');
+    node.removeAttribute('spellcheck');
+    node.removeAttribute('data-placeholder');
+    node.removeAttribute('data-doc-edit');
+    node.removeAttribute('data-frag-block');
+    node.removeAttribute('data-frag-index');
+    node.removeAttribute('data-frag-kind');
+  });
+  clone.querySelectorAll('.selected').forEach((node) => node.classList.remove('selected'));
+  clone.querySelectorAll<HTMLElement>('.block').forEach((node) => node.removeAttribute('data-fragment-index'));
+  // Code blocks are live textareas in the editor; export static text instead.
+  for (const blockEl of clone.querySelectorAll<HTMLElement>('.block-code')) {
+    const block = doc.blocks.find((candidate) => candidate.id === blockEl.dataset.blockId);
+    const textarea = blockEl.querySelector('textarea.code-editor');
+    if (block?.type === 'code' && textarea) {
+      const pre = document.createElement('pre');
+      pre.className = 'code-export';
+      pre.textContent = block.code;
+      textarea.replaceWith(pre);
+    }
+    const lang = blockEl.querySelector<HTMLInputElement>('input.code-language');
+    if (lang) {
+      const span = document.createElement('span');
+      span.className = 'code-export-lang';
+      span.textContent = lang.value;
+      lang.replaceWith(span);
+    }
+  }
+  // Math blocks render KaTeX (whose CSS is not inlined); keep the TeX readable.
+  for (const blockEl of clone.querySelectorAll<HTMLElement>('.block-math')) {
+    const block = doc.blocks.find((candidate) => candidate.id === blockEl.dataset.blockId);
+    if (block?.type === 'math') {
+      blockEl.replaceChildren();
+      const math = document.createElement('div');
+      math.className = 'math-export';
+      math.textContent = block.tex;
+      blockEl.append(math);
+    }
+  }
+  const size = pageDimensions(doc.page);
+  const variables = `:root { --page-width: ${size.w}px; --page-height: ${size.h}px; --margin-top: ${doc.page.margins.top}px; --margin-right: ${doc.page.margins.right}px; --margin-bottom: ${doc.page.margins.bottom}px; --margin-left: ${doc.page.margins.left}px; }`;
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeStaticTitle(doc.title)}</title>
+<style>
+${variables}
+@page { size: ${pageCssSize(doc.page)}; margin: 0; }
+${EXPORT_PAGE_CSS}
+${themeCss}
+</style>
+</head>
+<body>
+${clone.outerHTML}
+</body>
+</html>
+`;
+}
+
+function escapeStaticTitle(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+async function exportDocx(): Promise<void> {
+  ensurePagesLayout();
+  setStatusMessage('Building Word document…', 60000);
+  try {
+    const figures = await collectFigureImages();
+    const input: DocExportDocxInput = { headingPages: [...lastHeadingPages], figures };
+    const result = await api.exportDocx(input);
+    setStatusMessage(result.status === 'saved' ? `Exported DOCX to ${result.file}` : 'Export cancelled');
+  } catch (error) {
+    setStatusMessage(error instanceof Error ? error.message : String(error), 8000);
+  }
+}
+
+async function exportHtml(): Promise<void> {
+  ensurePagesLayout();
+  setStatusMessage('Preparing HTML export…', 60000);
+  try {
+    const html = buildStandaloneHtml();
+    const result = await api.exportHtml({ html });
+    setStatusMessage(result.status === 'saved' ? `Exported HTML to ${result.file}` : 'Export cancelled');
+  } catch (error) {
+    setStatusMessage(error instanceof Error ? error.message : String(error), 8000);
+  }
+}
+
+async function exportPdf(): Promise<void> {
+  ensurePagesLayout();
+  setStatusMessage('Printing PDF…', 60000);
+  try {
+    const result = await api.exportPdf();
+    setStatusMessage(result.status === 'saved' ? `Exported PDF to ${result.file}` : 'Export cancelled');
+  } catch (error) {
+    setStatusMessage(error instanceof Error ? error.message : String(error), 8000);
+  }
 }
 
 // --- toolbar ---------------------------------------------------------------
@@ -719,6 +1216,195 @@ function openMenu(anchor: HTMLElement, items: MenuItem[]): void {
   setTimeout(() => document.addEventListener('pointerdown', off, true), 0);
 }
 
+
+function closeCitePopover(): void {
+  citePopover?.remove();
+  citePopover = null;
+  document.removeEventListener('pointerdown', onCiteOutside, true);
+  document.removeEventListener('keydown', onCiteKey, true);
+}
+function onCiteOutside(event: PointerEvent): void {
+  if (!citePopover) return;
+  if (event.target instanceof Node && citePopover.contains(event.target)) return;
+  closeCitePopover();
+}
+function onCiteKey(event: KeyboardEvent): void {
+  if (event.key === 'Escape') closeCitePopover();
+}
+
+function insertCitationAtCaret(key: string): boolean {
+  const saved = lastCaret;
+  if (!saved || !saved.host.isConnected || !page.contains(saved.host)) {
+    setStatusMessage('Place the cursor in a text block before inserting a citation.');
+    return false;
+  }
+  const block = doc.blocks.find((candidate) => candidate.id === saved.blockId);
+  if (!block || !('html' in block || block.type === 'list')) {
+    setStatusMessage('Citations can be inserted into prose blocks.');
+    return false;
+  }
+  saved.host.focus();
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(saved.range);
+  const label = citationLabel(doc, key) ?? `[${key}?]`;
+  const span = document.createElement('span');
+  span.className = 'citation';
+  span.dataset.cite = key;
+  span.textContent = label;
+  span.title = `Citation: ${key}`;
+  const range = saved.range;
+  if (!range.collapsed) range.deleteContents();
+  range.insertNode(span);
+  const after = document.createRange();
+  after.setStartAfter(span);
+  after.collapse(true);
+  selection?.removeAllRanges();
+  selection?.addRange(after);
+  lastCaret = { blockId: saved.blockId, host: saved.host, range: after.cloneRange() };
+  saved.host.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertCitation' }));
+  applyReferences(page, doc);
+  return true;
+}
+
+function refreshCitePopover(): void {
+  if (!citePopover) return;
+  citePopover.replaceChildren();
+  const title = document.createElement('div');
+  title.className = 'cite-title';
+  title.textContent = 'Cite a reference';
+  const list = document.createElement('div');
+  list.className = 'cite-list';
+  const entries = doc.bibliography ?? [];
+  if (entries.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'cite-empty';
+    empty.textContent = 'No references yet. Add one below.';
+    list.append(empty);
+  }
+  for (const entry of entries) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'cite-entry';
+    const label = document.createElement('span');
+    label.className = 'cite-entry-label';
+    label.textContent = citationLabel(doc, entry.id) ?? entry.id;
+    const detail = document.createElement('span');
+    detail.className = 'cite-entry-detail';
+    detail.textContent = entry.title || entry.id;
+    button.append(label, detail);
+    button.title = `Insert ${citationLabel(doc, entry.id) ?? entry.id}`;
+    button.addEventListener('click', () => {
+      if (insertCitationAtCaret(entry.id)) {
+        closeCitePopover();
+        renderDoc();
+      }
+    });
+    list.append(button);
+  }
+  citePopover.append(title, list);
+
+  const form = document.createElement('div');
+  form.className = 'cite-new';
+  const formTitle = document.createElement('div');
+  formTitle.className = 'cite-new-title';
+  formTitle.textContent = 'Add a reference';
+  const key = document.createElement('input');
+  key.placeholder = 'Key, e.g. smith2024';
+  key.setAttribute('aria-label', 'Reference key');
+  const authors = document.createElement('input');
+  authors.placeholder = 'Authors (Jane Smith, …)';
+  authors.setAttribute('aria-label', 'Authors');
+  const refTitle = document.createElement('input');
+  refTitle.placeholder = 'Title';
+  refTitle.setAttribute('aria-label', 'Title');
+  const year = document.createElement('input');
+  year.placeholder = 'Year';
+  year.setAttribute('aria-label', 'Year');
+  year.className = 'cite-year';
+  for (const input of [key, authors, refTitle, year]) {
+    input.addEventListener('keydown', (event) => {
+      event.stopPropagation();
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        addAndCiteRef();
+      }
+    });
+  }
+  const message = document.createElement('div');
+  message.className = 'cite-message';
+  message.hidden = true;
+  const add = document.createElement('button');
+  add.type = 'button';
+  add.className = 'cite-add';
+  add.textContent = 'Add & cite';
+  const addAndCiteRef = (): void => {
+    const id = key.value.trim().replace(/\s+/g, '-');
+    if (!id) {
+      message.textContent = 'Enter a reference key.';
+      message.hidden = false;
+      key.focus();
+      return;
+    }
+    if (entries.some((entry) => entry.id === id)) {
+      message.textContent = `A reference named “${id}” already exists.`;
+      message.hidden = false;
+      key.focus();
+      return;
+    }
+    const parsedAuthors = authors.value.split(',').map((entry) => entry.trim()).filter(Boolean);
+    const citation: Citation = {
+      id,
+      type: 'article',
+      authors: parsedAuthors,
+      title: refTitle.value.trim(),
+      year: year.value.trim(),
+    };
+    transact((draft) => {
+      draft.bibliography.push(citation);
+    }, { render: false, history: true });
+    const savedCaret = lastCaret;
+    if (!savedCaret) {
+      message.textContent = 'Place the cursor in a text block first.';
+      message.hidden = false;
+      return;
+    }
+    lastCaret = savedCaret;
+    if (!insertCitationAtCaret(id)) {
+      message.textContent = 'Place the cursor in a text block first.';
+      message.hidden = false;
+      return;
+    }
+    closeCitePopover();
+    renderDoc();
+  };
+  add.addEventListener('click', addAndCiteRef);
+  const row = document.createElement('div');
+  row.className = 'cite-new-row';
+  row.append(year, add);
+  form.append(formTitle, key, authors, refTitle, row, message);
+  citePopover.append(form);
+}
+
+function openCitePopover(anchor: HTMLElement): void {
+  if (citePopover) {
+    closeCitePopover();
+    return;
+  }
+  const pop = document.createElement('div');
+  pop.className = 'cite-popover';
+  citePopover = pop;
+  document.body.append(pop);
+  refreshCitePopover();
+  const rect = anchor.getBoundingClientRect();
+  pop.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - pop.offsetWidth - 8))}px`;
+  pop.style.top = `${Math.min(window.innerHeight - pop.offsetHeight - 8, rect.bottom + 6)}px`;
+  setTimeout(() => {
+    document.addEventListener('pointerdown', onCiteOutside, true);
+    document.addEventListener('keydown', onCiteKey, true);
+  }, 0);
+}
+
 function buildToolbar(): void {
   toolbarCenter.replaceChildren();
   toolbarRight.replaceChildren();
@@ -760,20 +1446,84 @@ function buildToolbar(): void {
     button.addEventListener('click', action);
     return button;
   };
+  const citeButton = document.createElement('button');
+  citeButton.type = 'button';
+  citeButton.className = 'toolbar-text-button';
+  citeButton.textContent = 'Cite';
+  citeButton.title = 'Cite a reference';
+  citeButton.addEventListener('mousedown', (event) => event.preventDefault());
+  citeButton.addEventListener('click', () => openCitePopover(citeButton));
+
+  const commentButton = document.createElement('button');
+  commentButton.type = 'button';
+  commentButton.className = 'toolbar-format-button toolbar-comment-button';
+  commentButton.title = 'Comment on selection';
+  commentButton.setAttribute('aria-label', 'Comment on selection');
+  commentButton.innerHTML = COMMENT_ICON;
+  commentButton.addEventListener('mousedown', (event) => event.preventDefault());
+  commentButton.addEventListener('click', () => openCommentForSelection());
   toolbarCenter.append(
     insert,
     formatButton('B', 'Bold (Ctrl+B)', () => formatInline('strong')),
     formatButton('I', 'Italic (Ctrl+I)', () => formatInline('em')),
     formatButton('</>', 'Inline code', () => formatInline('code')),
+    commentButton,
+    citeButton,
   );
 
-  const printButton = iconButton(PRINT_ICON, 'Print or save as PDF', () => window.print(), 'ui-icon-button toolbar-button');
-  printButton.id = 'print-document-button';
-  toolbarRight.append(printButton);
+  const viewToggle = document.createElement('div');
+  viewToggle.className = 'view-toggle';
+  const pagesButton = document.createElement('button');
+  pagesButton.type = 'button';
+  pagesButton.className = 'view-toggle-button';
+  pagesButton.textContent = 'Pages';
+  pagesButton.title = 'Exact paginated pages with footnotes and TOC page numbers';
+  pagesButton.dataset.viewMode = 'pages';
+  pagesButton.addEventListener('click', () => setViewMode('pages'));
+  const flowButton = document.createElement('button');
+  flowButton.type = 'button';
+  flowButton.className = 'view-toggle-button';
+  flowButton.textContent = 'Flow';
+  flowButton.title = 'Continuous flowing text';
+  flowButton.dataset.viewMode = 'flow';
+  flowButton.addEventListener('click', () => setViewMode('flow'));
+  viewToggle.append(pagesButton, flowButton);
+  toolbarCenter.append(viewToggle);
+  renderToolbarState();
+
+  const exportButton = iconButton(EXPORT_ICON, 'Export document', () => openMenu(exportButton, [
+    { label: 'Export PDF…', action: () => void exportPdf() },
+    { label: 'Export HTML…', action: () => void exportHtml() },
+    { label: 'Export DOCX (Word)…', action: () => void exportDocx() },
+    { label: 'Print / Save as PDF…', action: () => printDocument() },
+  ]), 'ui-icon-button toolbar-button');
+  exportButton.id = 'export-document-button';
+  toolbarRight.append(exportButton);
+  shareButton = iconButton(SHARE_ICON, 'Collaborate — share this document live', () => collabPanel?.toggle(), 'ui-icon-button toolbar-button');
+  shareButton.id = 'share-document-button';
+  shareButton.setAttribute('aria-expanded', 'false');
+  shareButton.setAttribute('aria-controls', 'collab-panel');
+  toolbarRight.append(shareButton);
   agentButton = iconButton(AGENT_ICON, 'Agent — send comments to an agent', () => toggleAgentPanel(), 'bar-icon-button agent-toolbar-button');
   agentButton.setAttribute('aria-expanded', String(!agentPanel.element.hidden));
   agentButton.setAttribute('aria-controls', 'agent-chat-panel');
   toolbarRight.append(agentButton);
+}
+
+function renderToolbarState(): void {
+  for (const button of toolbarCenter.querySelectorAll<HTMLButtonElement>('.view-toggle-button')) {
+    button.classList.toggle('active', button.dataset.viewMode === viewMode);
+    button.setAttribute('aria-pressed', String(button.dataset.viewMode === viewMode));
+  }
+}
+
+function printDocument(): void {
+  if (viewMode === 'pages') {
+    window.print();
+    return;
+  }
+  setViewMode('pages');
+  requestAnimationFrame(() => requestAnimationFrame(() => window.print()));
 }
 
 // --- agent panel -----------------------------------------------------------
@@ -840,6 +1590,59 @@ window.addEventListener('beforeunload', () => {
 
 // --- boot ------------------------------------------------------------------
 
+collab = new DocCollabClient({
+  getDoc: () => doc,
+  setDoc: (next, info) => adoptRemoteDoc(next, info),
+  onState: () => {
+    const connected = collab?.state === 'connected';
+    if (connected && !collabWasConnected) collab?.sendPresence(selectedBlockId);
+    collabWasConnected = connected;
+    collabPanel?.update();
+    renderRemotePresence();
+    shareButton?.setAttribute('aria-expanded', String(Boolean(collabPanel && !collabPanel.element.hidden)));
+  },
+  setStatus: (message) => setStatusMessage(message),
+});
+try {
+  collab.name = localStorage.getItem('docwerk-collab-name') || 'Guest';
+} catch {
+  // localStorage unavailable; stay Guest.
+}
+collabPanel = new CollabPanel(collab, {
+  ensureName: () => collab?.name || 'Guest',
+  hostingUrls: () => hosting?.urls ?? [],
+  host: async () => {
+    if (!dir) {
+      collab!.error = 'Open a document before hosting a session.';
+      collabPanel?.update();
+      return;
+    }
+    try {
+      // Make sure the server loads the latest document from disk.
+      await flushSave();
+      hosting = await api.collabHost();
+      const url = hosting.urls[0];
+      if (!url) throw new Error('The collaboration server did not report an address.');
+      collab!.connect(url, collab!.name);
+    } catch (error) {
+      collab!.error = error instanceof Error ? error.message : String(error);
+      collabPanel?.update();
+    }
+  },
+  disconnect: async () => {
+    collab!.disconnect();
+    hosting = null;
+    try {
+      await api.collabStop();
+    } catch {
+      // nothing to stop
+    }
+    collabPanel?.update();
+  },
+});
+collabPanel.setOnOpenChange((open) => shareButton?.setAttribute('aria-expanded', String(open)));
+document.body.append(collabPanel.element);
+
 comments = new DocComments(ctx);
 buildToolbar();
 api.onDocState((state) => {
@@ -869,6 +1672,7 @@ api.onDocState((state) => {
     docTitleEl.textContent = doc.title;
     document.title = `DocWerk — ${doc.title}`;
     if (selectedBlockId) selectBlock(selectedBlockId);
+    collab?.schedulePush(doc);
   }
 });
 void (async () => {

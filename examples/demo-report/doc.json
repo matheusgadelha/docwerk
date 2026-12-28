@@ -26,7 +26,7 @@
     {
       "id": "blk-lead",
       "type": "paragraph",
-      "html": "A short tour of spectral remapping — and a test document for comments, editable figures and <strong>Send to agent</strong>. See <a href=\"#ref:fig:phase\" data-ref=\"fig:phase\">Figure 1</a> and <a href=\"#ref:tab:effects\" data-ref=\"tab:effects\">Table 1</a> for the details."
+      "html": "A short tour of spectral remapping — and a test document for comments, editable figures and <strong>Send to agent</strong>. See <a href=\"#ref:fig:phase\" data-ref=\"fig:phase\">Figure 1</a> and <a href=\"#ref:tab:effects\" data-ref=\"tab:effects\">Table 1</a> for the details. The Fourier transform <span data-cite=\"cooley1965\">(Cooley &amp; Tukey, 1965)</span> is the workhorse behind it."
     },
     {
       "id": "blk-toc",
@@ -42,7 +42,7 @@
     {
       "id": "blk-pitch",
       "type": "paragraph",
-      "html": "Take a ten-second clip of speech. Ask for it to sound 20% higher without changing how long it lasts. Naively moving every frequency by Δf moves the harmonics — and the formants with them — so voices turn cartoonish."
+      "html": "Take a ten-second clip of speech. Ask for it to sound 20% higher without changing how long it lasts. Naively moving every frequency by Δf moves the harmonics — and the formants with them — so voices turn cartoonish.<sup data-footnote=\"A formant is a resonance of the vocal tract; shifting it changes vowel identity.\">[1]</sup>"
     },
     {
       "id": "blk-callout",
@@ -190,7 +190,9 @@
             "path": null,
             "pathSize": null,
             "arrowStart": false,
-            "arrowEnd": true
+            "arrowEnd": true,
+            "connectorFrom": "fig-box-1",
+            "connectorTo": "fig-box-2"
           },
           {
             "id": "fig-arrow-2",
@@ -212,7 +214,9 @@
             "path": null,
             "pathSize": null,
             "arrowStart": false,
-            "arrowEnd": true
+            "arrowEnd": true,
+            "connectorFrom": "fig-box-2",
+            "connectorTo": "fig-box-3"
           },
           {
             "id": "fig-arrow-3",
@@ -234,7 +238,9 @@
             "path": null,
             "pathSize": null,
             "arrowStart": false,
-            "arrowEnd": true
+            "arrowEnd": true,
+            "connectorFrom": "fig-box-3",
+            "connectorTo": "fig-box-4"
           },
           {
             "id": "fig-label-1",
@@ -427,8 +433,43 @@
       "html": "Click the comment bubble beside any block, write what you want, and click <strong>Send to agent</strong>. Connect an OpenCode or Pi session in the robot <strong>Agent</strong> panel first."
     },
     {
+      "id": "blk-refs",
+      "type": "bibliography",
+      "title": "References"
+    },
+    {
       "id": "blk-divider",
       "type": "divider"
+    }
+  ],
+  "bibliography": [
+    {
+      "id": "cooley1965",
+      "type": "article",
+      "authors": [
+        "James W. Cooley",
+        "John W. Tukey"
+      ],
+      "title": "An algorithm for the machine calculation of complex Fourier series",
+      "year": "1965",
+      "container": "Mathematics of Computation",
+      "volume": "19",
+      "pages": "297–301",
+      "doi": "10.1090/S0025-5718-1965-0197833-3"
+    },
+    {
+      "id": "sitzmann2020",
+      "type": "article",
+      "authors": [
+        "Vincent Sitzmann",
+        "Julien N. P. Martel",
+        "William Gruss",
+        "Gordon Wetzstein"
+      ],
+      "title": "Implicit Neural Representations with Periodic Activation Functions",
+      "year": "2020",
+      "container": "Advances in Neural Information Processing Systems",
+      "url": "https://arxiv.org/abs/2006.09661"
     }
   ]
 }

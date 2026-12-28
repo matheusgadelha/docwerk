@@ -5,7 +5,7 @@
  * formatting tags so pasted markup never reaches doc.json or export unchecked.
  */
 
-const INLINE_TAGS = new Set(['STRONG', 'B', 'EM', 'I', 'U', 'S', 'STRIKE', 'CODE', 'A', 'BR', 'SUP', 'SUB']);
+const INLINE_TAGS = new Set(['STRONG', 'B', 'EM', 'I', 'U', 'S', 'STRIKE', 'CODE', 'A', 'BR', 'SUP', 'SUB', 'SPAN']);
 const BLOCK_TAGS = new Set(['DIV', 'P', 'LI', 'UL', 'OL', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'PRE', 'TR', 'TD', 'TH', 'SECTION', 'ARTICLE']);
 const DROP_TAGS = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'IMG', 'VIDEO', 'AUDIO', 'SVG', 'MATH', 'TEMPLATE']);
 
@@ -15,6 +15,10 @@ function escapeText(text: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/\u00a0/g, ' ');
+}
+
+function escapeAttr(text: string): string {
+  return escapeText(text).replace(/"/g, '&quot;');
 }
 
 function cleanNode(node: Node): string {
@@ -32,11 +36,19 @@ function cleanNode(node: Node): string {
       const ref = element.getAttribute('data-ref');
       let attrs = '';
       if (ref) {
-        attrs = ` data-ref="${escapeText(ref)}" href="#ref:${escapeText(ref)}"`;
+        attrs = ` data-ref="${escapeAttr(ref)}" href="#ref:${escapeAttr(ref)}"`;
       } else if (rawHref && /^(https?:|mailto:|#|\/)/i.test(rawHref)) {
-        attrs = ` href="${escapeText(rawHref)}"`;
+        attrs = ` href="${escapeAttr(rawHref)}"`;
       }
       return `<a${attrs}>${inner}</a>`;
+    }
+    if (tag === 'SUP') {
+      const note = element.getAttribute('data-footnote');
+      return note !== null ? `<sup data-footnote="${escapeAttr(note)}">${inner}</sup>` : `<sup>${inner}</sup>`;
+    }
+    if (tag === 'SPAN') {
+      const cite = element.getAttribute('data-cite');
+      return cite !== null ? `<span data-cite="${escapeAttr(cite)}">${inner}</span>` : inner;
     }
     const name = tag === 'STRONG' ? 'strong' : tag === 'B' ? 'strong' : tag === 'EM' ? 'em' : tag === 'I' ? 'em' : tag === 'STRIKE' ? 's' : tag.toLowerCase();
     if ((name === 'strong' || name === 'em' || name === 's') && element.children.length === 0 && !inner.trim()) return '';
@@ -206,4 +218,144 @@ export function moveCaretToBlock(root: HTMLElement, blockId: string, where: 'sta
   if (!editable) return false;
   placeCaret(editable, where);
   return true;
+}
+
+export interface TextSegment {
+  node: Text;
+  start: number;
+  end: number;
+}
+
+/** Text nodes inside an element in document order, with global offsets. */
+export function textSegments(root: Node): TextSegment[] {
+  const segments: TextSegment[] = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let cursor = 0;
+  let node = walker.nextNode() as Text | null;
+  while (node) {
+    const length = node.nodeValue?.length ?? 0;
+    if (length > 0) segments.push({ node, start: cursor, end: cursor + length });
+    cursor += length;
+    node = walker.nextNode() as Text | null;
+  }
+  return segments;
+}
+
+/** Character offset of the caret inside `host`'s text content, or null. */
+export function caretOffsetInHost(host: HTMLElement): number | null {
+  const range = selectionInHost(host);
+  if (!range) return null;
+  const probe = document.createRange();
+  probe.selectNodeContents(host);
+  probe.setEnd(range.startContainer, range.startOffset);
+  return probe.toString().length;
+}
+
+/** Place the caret at a character offset inside an element's text content. */
+export function placeCaretAtTextOffset(host: HTMLElement, offset: number): void {
+  host.focus({ preventScroll: false });
+  const segments = textSegments(host);
+  const range = document.createRange();
+  if (segments.length === 0) {
+    range.selectNodeContents(host);
+    range.collapse(true);
+  } else {
+    let placed = false;
+    for (const segment of segments) {
+      if (offset <= segment.end) {
+        range.setStart(segment.node, Math.max(0, Math.min(segment.node.nodeValue!.length, offset - segment.start)));
+        range.collapse(true);
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) {
+      const last = segments[segments.length - 1]!;
+      range.setStart(last.node, last.node.nodeValue!.length);
+      range.collapse(true);
+    }
+  }
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+}
+
+function rangeAtTextOffset(template: DocumentFragment, offset: number): Range {
+  const container = template; // DocumentFragment is a Node
+  const range = document.createRange();
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  let remaining = Math.max(0, offset);
+  let node = walker.nextNode() as Text | null;
+  let lastText: Text | null = null;
+  while (node) {
+    const length = node.nodeValue?.length ?? 0;
+    if (remaining <= length) {
+      range.setStart(node, remaining);
+      lastText = node;
+      break;
+    }
+    remaining -= length;
+    lastText = node;
+    node = walker.nextNode() as Text | null;
+  }
+  if (!lastText) {
+    range.selectNodeContents(container);
+    range.collapse(true);
+    return range;
+  }
+  range.setStart(lastText, Math.max(0, Math.min(lastText.nodeValue!.length, remaining)));
+  return range;
+}
+
+/** Split inline HTML at a character offset in its text content. */
+export function splitInlineHtmlAtOffset(html: string, offset: number): { before: string; after: string } {
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  const range = rangeAtTextOffset(template.content, offset);
+  const beforeRange = document.createRange();
+  beforeRange.selectNodeContents(template.content);
+  beforeRange.setEnd(range.startContainer, range.startOffset);
+  const afterRange = document.createRange();
+  afterRange.selectNodeContents(template.content);
+  afterRange.setStart(range.endContainer, range.endOffset);
+  const beforeBox = document.createElement('div');
+  const afterBox = document.createElement('div');
+  beforeBox.append(beforeRange.cloneContents());
+  afterBox.append(afterRange.cloneContents());
+  return {
+    before: sanitizeInlineHtml(beforeBox.innerHTML, { preserveWhitespace: true }),
+    after: sanitizeInlineHtml(afterBox.innerHTML, { preserveWhitespace: true }),
+  };
+}
+
+/** Remove characters [start, end) of inline HTML's text content. */
+export function deleteInlineRange(html: string, start: number, end: number): string {
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  if (end <= start) return sanitizeInlineHtml(html);
+  const range = document.createRange();
+  const startPoint = rangeAtTextOffset(template.content, start);
+  const endPoint = rangeAtTextOffset(template.content, end);
+  // rangeAtTextOffset sets only the start; rebuild both ends explicitly.
+  const segments = textSegments(template.content);
+  const pointAt = (offset: number): { node: Node; offset: number } => {
+    let remaining = Math.max(0, offset);
+    for (const segment of segments) {
+      const length = segment.node.nodeValue!.length;
+      if (remaining <= length) return { node: segment.node, offset: remaining };
+      remaining -= length;
+    }
+    const last = segments[segments.length - 1];
+    return last ? { node: last.node, offset: last.node.nodeValue!.length } : { node: template.content, offset: 0 };
+  };
+  void startPoint;
+  void endPoint;
+  const a = pointAt(start);
+  const b = pointAt(end);
+  range.setStart(a.node, a.offset);
+  range.setEnd(b.node, b.offset);
+  range.deleteContents();
+  const box = document.createElement('div');
+  box.append(template.content.cloneNode(true));
+  return sanitizeInlineHtml(box.innerHTML, { preserveWhitespace: true });
 }

@@ -1,6 +1,6 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
-import { basename, resolve } from 'node:path';
+import { basename, extname, resolve, sep } from 'node:path';
 import {
   ensureDocFolder,
   loadDocFolder,
@@ -17,7 +17,10 @@ import {
   type DocComment,
 } from '@shared/doc.js';
 import { docOutline, referenceLabel, sectionLabel } from '@shared/docRefs.js';
-import { docToAuthoringHtml, parseDocHtml, blockToHtml } from './docHtml.js';
+import { citedKeys } from '@shared/docCitations.js';
+import { docToAuthoringHtml, docToStaticHtml, parseDocHtml, blockToHtml } from './docHtml.js';
+import { buildDocx } from '@shared/docx.js';
+import { figureToSvg } from '@shared/docFigures.js';
 
 const USAGE = `DocWerk agent CLI (doc-agent)
 
@@ -26,6 +29,10 @@ const USAGE = `DocWerk agent CLI (doc-agent)
 
   doc-agent validate [doc]
       Check doc.json schema, duplicate ids/labels and unresolved references.
+
+  doc-agent bibliography [doc] [--add <json>] [--remove <id>]
+      List references and cited keys, or add/update a reference from a JSON
+      object (id, authors, title, year, container, publisher, url, doi) or remove one.
 
   doc-agent inspect [doc] --html [--block <id> | --section <headingId>] [--output <file>]
       Export an authoring HTML page. Edit it and apply (or save under edit/ while DocWerk is open).
@@ -36,10 +43,14 @@ const USAGE = `DocWerk agent CLI (doc-agent)
       one is add-only (inserted after --after, or appended).
 
   doc-agent comments [doc] [--unresolved]
-  doc-agent comments [doc] --add <text> --block <blockId> [--author <name>]
+  doc-agent comments [doc] --add <text> --block <blockId> [--quote <text>] [--author <name>]
   doc-agent comments [doc] --add <text> --reply <commentId> [--author <name>]
   doc-agent comments [doc] --resolve <commentId> [--author <name>]
       Read or update block comment threads.
+
+  doc-agent export [doc] --html <file> | --docx <file>
+      Export standalone HTML (reflowable) and/or DOCX (Word). --html prints the
+      file path written; figures are embedded as SVG.
 
   doc-agent new [folder] [--title <title>]
       Create a new empty document folder (doc.json, theme.css, AGENTS.md).
@@ -54,7 +65,7 @@ interface CliIo {
   cwd(): string;
 }
 
-const VALUE_FLAGS = new Set(['block', 'section', 'output', 'add', 'reply', 'resolve', 'author', 'after', 'title', 'html-file']);
+const VALUE_FLAGS = new Set(['block', 'section', 'output', 'add', 'reply', 'resolve', 'author', 'after', 'title', 'html-file', 'quote', 'docx', 'remove']);
 const BOOLEAN_FLAGS = new Set(['html', 'unresolved', 'help']);
 
 interface ParsedArgs {
@@ -151,10 +162,15 @@ function contextFor(doc: Doc, dir: string): unknown {
 
 function unresolvedRefs(doc: Doc): string[] {
   const errors: string[] = [];
+  const citationIds = new Set((doc.bibliography ?? []).map((entry) => entry.id));
   const scan = (html: string, where: string): void => {
     for (const match of html.matchAll(/data-ref="([^"]+)"/g)) {
       const target = match[1]!;
       if (!referenceLabel(doc, target)) errors.push(`${where}: unresolved reference “${target}”`);
+    }
+    for (const match of html.matchAll(/data-cite="([^"]+)"/g)) {
+      const key = match[1]!;
+      if (!citationIds.has(key)) errors.push(`${where}: unresolved citation “${key}”`);
     }
   };
   for (const block of doc.blocks) {
@@ -335,6 +351,42 @@ async function commandApply(args: ParsedArgs, io: CliIo): Promise<number> {
   return 0;
 }
 
+
+async function commandBibliography(args: ParsedArgs, io: CliIo): Promise<number> {
+  const dir = docDirFor(args.positional, io.cwd());
+  const { doc } = await loadFor(dir);
+  const addJson = args.values.get('add');
+  const removeId = args.values.get('remove');
+  if (addJson !== undefined || removeId !== undefined) {
+    let bibliography = [...(doc.bibliography ?? [])];
+    if (removeId !== undefined) {
+      const before = bibliography.length;
+      bibliography = bibliography.filter((entry) => entry.id !== removeId);
+      if (bibliography.length === before) throw new Error(`No reference “${removeId}”`);
+    }
+    if (addJson !== undefined) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(addJson);
+      } catch (error) {
+        throw new Error(`--add expects a JSON reference object: ${(error as Error).message}`);
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('--add expects a JSON reference object');
+      const pending = parsed as Record<string, unknown>;
+      if (typeof pending.id !== 'string' || !pending.id.trim()) throw new Error('Reference needs an id');
+      const index = bibliography.findIndex((entry) => entry.id === pending.id);
+      if (index >= 0) bibliography[index] = { ...bibliography[index], ...pending } as typeof bibliography[number];
+      else bibliography.push(pending as typeof bibliography[number]);
+    }
+    const updated = parseDoc({ ...doc, bibliography });
+    await saveDocFolder(dir, updated);
+    io.out(json({ status: 'applied', bibliography: updated.bibliography, cited: citedKeys(updated) }));
+    return 0;
+  }
+  io.out(json({ references: doc.bibliography ?? [], cited: citedKeys(doc) }));
+  return 0;
+}
+
 async function commandComments(args: ParsedArgs, io: CliIo): Promise<number> {
   const dir = docDirFor(args.positional, io.cwd());
   const { doc } = await loadFor(dir);
@@ -369,10 +421,20 @@ async function commandComments(args: ParsedArgs, io: CliIo): Promise<number> {
     if (!blockId) throw new Error('--add needs --block <blockId> or --reply <commentId>');
     const block = doc.blocks.find((candidate) => candidate.id === blockId);
     if (!block) throw new Error(`No block “${blockId}”`);
-    const comment: DocComment = { id: makeCommentId(), author, text: addText, ts, resolved: false };
+    const quote = args.values.get('quote');
+    let range: DocComment['range'];
+    if (quote) {
+      const plain = blockPlainText(block);
+      const start = plain.indexOf(quote);
+      range = {
+        quote,
+        ...(start >= 0 ? { start, end: start + quote.length } : {}),
+      };
+    }
+    const comment: DocComment = { id: makeCommentId(), author, text: addText, ts, resolved: false, ...(range ? { range } : {}) };
     block.comments = [...(block.comments ?? []), comment];
     await saveDocFolder(dir, doc);
-    io.out(json({ status: 'applied', commentId: comment.id, blockId }));
+    io.out(json({ status: 'applied', commentId: comment.id, blockId, ...(range ? { range } : {}) }));
     return 0;
   }
 
@@ -409,8 +471,61 @@ async function commandComments(args: ParsedArgs, io: CliIo): Promise<number> {
       resolved: comment.resolved,
       ...(comment.resolvedBy ? { resolvedBy: comment.resolvedBy } : {}),
       ...(comment.parentId ? { parentId: comment.parentId } : {}),
+      ...(comment.range ? { range: comment.range } : {}),
     }));
   io.out(json({ commentCount: rows.length, comments: rows }));
+  return 0;
+}
+
+
+const IMAGE_MIME: Record<string, string> = {
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
+  '.webp': 'image/webp', '.svg': 'image/svg+xml', '.avif': 'image/avif',
+};
+
+function assetDataUri(dir: string, src: string): string | undefined {
+  try {
+    const root = resolve(dir);
+    const path = resolve(root, src);
+    if (path !== root && !path.startsWith(root + sep)) return undefined;
+    const bytes = readFileSync(path);
+    const mime = IMAGE_MIME[extname(path).toLowerCase()] ?? 'application/octet-stream';
+    return `data:${mime};base64,${bytes.toString('base64')}`;
+  } catch {
+    return undefined;
+  }
+}
+
+async function commandExport(args: ParsedArgs, io: CliIo): Promise<number> {
+  const dir = docDirFor(args.positional, io.cwd());
+  const { doc, themeCss } = await loadFor(dir);
+  const htmlOut = args.values.get('html-file');
+  const docxOut = args.values.get('docx');
+  if (!htmlOut && !docxOut) throw new Error('export needs --html <file> or --docx <file>');
+  const files: string[] = [];
+  if (htmlOut) {
+    const path = resolve(io.cwd(), htmlOut);
+    const html = docToStaticHtml(doc, {
+      themeCss,
+      resolveImage: (src) => assetDataUri(dir, src),
+    });
+    await writeFile(path, html, 'utf8');
+    files.push(path);
+  }
+  if (docxOut) {
+    const path = resolve(io.cwd(), docxOut);
+    const figures = new Map<string, { svg?: string }>();
+    for (const block of doc.blocks) {
+      if (block.type !== 'figure') continue;
+      figures.set(block.id, {
+        svg: figureToSvg(block.canvas, { resolveImage: (src) => assetDataUri(dir, src) }),
+      });
+    }
+    const bytes = buildDocx(doc, { figures });
+    await writeFile(path, Buffer.from(bytes));
+    files.push(path);
+  }
+  io.out(json({ status: 'exported', files }));
   return 0;
 }
 
@@ -448,10 +563,14 @@ export async function runDocAgentCli(argv: string[], io: CliIo): Promise<number>
         return await commandInspect(args, io);
       case 'apply':
         return await commandApply(args, io);
+      case 'bibliography':
+        return await commandBibliography(args, io);
       case 'comments':
         return await commandComments(args, io);
       case 'new':
         return await commandNew(args, io);
+      case 'export':
+        return await commandExport(args, io);
       default:
         throw new Error(`Unknown command “${command}”. Run doc-agent docs.`);
     }

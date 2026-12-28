@@ -1,15 +1,23 @@
 # DocWerk — implementation plan
 
-> **Implementation status (v0.1):** Phases 0–4 are working in this repo:
-> document schema + refs/TOC (`src/shared/doc*.ts`), contenteditable block
-> editor and app shell (`src/renderer/docwerk/`), editable native figure
-> canvases, comments + Send to agent (OpenCode/Pi reused from the fork),
-> file watcher for external edits, print CSS, a demo report
-> (`examples/demo-report/`), and a first cut of `doc-agent`
-> (`context`, `inspect`, `apply`, `comments`, `validate`, `new`). Remaining:
-> exact PDF pagination/TOC page numbers, inline range comments, richer figure
-> tooling, collaboration, citations/DOCX export, new GitHub repo remote.
-
+> **Implementation status:** v0.1 phases (schema, contenteditable editor,
+> figure canvases, comments + Send to agent, watcher, print, demo report,
+> `doc-agent`) are working. The follow-up requested features are also in:
+> - exact paginated Pages view with TOC page numbers and per-page footnotes
+>   (`src/renderer/docwerk/pages.ts`, TOC/footnote rendering in `blocks.ts`);
+> - inline range comments anchored to quoted text (`comments.ts`, comment
+>   highlight marks in `blocks.ts`, `--quote` in `doc-agent comments`);
+> - richer figure tools: shape presets, fill/stroke/width/arrowhead controls,
+>   duplicate/z-order and smart connectors (`src/shared/docFigures.ts`,
+>   `src/renderer/docwerk/figure.ts`);
+> - citations + bibliography blocks/management (`src/shared/docCitations.ts`,
+>   Cite popover, References inspector, `doc-agent bibliography`);
+> - HTML/PDF/DOCX export (`src/shared/docx.ts`, export IPC, `doc-agent export`);
+> - live collaboration: three-way doc merge (`src/shared/docMerge.ts`),
+>   WebSocket server (`src/server/docCollabServer.ts`), renderer client/panel
+>   (`collab.ts`, `collabPanel.ts`), Share toolbar button and `collab:doc`.
+> Remaining: Markdown/EPUB export, tracked changes, figure path-point editing,
+> dedicated GitHub remote.
 
 DocWerk is a local-first, HTML-native **document** editor: long-form reports,
 documentation and explainers with prose, editable vector figures/diagrams,

@@ -1,5 +1,16 @@
 # DocWerk — implementation plan
 
+> **Implementation status (v0.1):** Phases 0–4 are working in this repo:
+> document schema + refs/TOC (`src/shared/doc*.ts`), contenteditable block
+> editor and app shell (`src/renderer/docwerk/`), editable native figure
+> canvases, comments + Send to agent (OpenCode/Pi reused from the fork),
+> file watcher for external edits, print CSS, a demo report
+> (`examples/demo-report/`), and a first cut of `doc-agent`
+> (`context`, `inspect`, `apply`, `comments`, `validate`, `new`). Remaining:
+> exact PDF pagination/TOC page numbers, inline range comments, richer figure
+> tooling, collaboration, citations/DOCX export, new GitHub repo remote.
+
+
 DocWerk is a local-first, HTML-native **document** editor: long-form reports,
 documentation and explainers with prose, editable vector figures/diagrams,
 math/code/tables, comments, and **Send to agent** (OpenCode or Pi). It starts

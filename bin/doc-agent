@@ -1,0 +1,21 @@
+#!/bin/sh
+# DocWerk's agent CLI, runnable from anywhere:
+#
+#   ln -s /path/to/docwerk/bin/doc-agent ~/.local/bin/doc-agent
+#   cd ~/reports/my-report && doc-agent context
+set -e
+
+target=$0
+while [ -L "$target" ]; do
+  link=$(readlink "$target")
+  case "$link" in
+    /*) target=$link ;;
+    *) target=$(dirname "$target")/$link ;;
+  esac
+done
+root=$(cd "$(dirname "$target")/.." && pwd)
+
+unset ELECTRON_RUN_AS_NODE
+exec "$root/node_modules/.bin/vite-node" \
+  --config "$root/vitest.config.ts" \
+  "$root/scripts/doc-agent.mts" -- "$@"

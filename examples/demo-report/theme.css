@@ -1,0 +1,127 @@
+/* DocWerk theme: typography, colours and figure styles. The editor never rewrites this file. */
+
+.doc {
+  background: #f7f4ee;
+  color: #141821;
+  font-family: "Helvetica Neue", Inter, system-ui, -apple-system, sans-serif;
+  font-size: 18px;
+  line-height: 1.62;
+}
+
+.doc h1 {
+  font-family: Charter, "Bitstream Charter", "Iowan Old Style", Palatino, Georgia, serif;
+  font-size: 42px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.12;
+  color: #10141d;
+  margin: 0 0 14px;
+}
+
+.doc h2 {
+  font-family: Charter, "Bitstream Charter", "Iowan Old Style", Palatino, Georgia, serif;
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.2;
+  color: #10141d;
+  margin: 34px 0 10px;
+}
+
+.doc h3 {
+  font-family: Charter, "Bitstream Charter", "Iowan Old Style", Palatino, Georgia, serif;
+  font-size: 23px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: #10141d;
+  margin: 26px 0 8px;
+}
+
+.doc h4 {
+  font-family: Charter, "Bitstream Charter", "Iowan Old Style", Palatino, Georgia, serif;
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: #10141d;
+  margin: 20px 0 6px;
+}
+
+.doc p { margin: 0 0 14px; }
+.doc a { color: #1d5fa8; text-decoration: underline; text-underline-offset: 2px; }
+
+.doc blockquote {
+  margin: 18px 0;
+  padding: 4px 0 4px 18px;
+  border-left: 3px solid #c9bfa9;
+  color: #4b5565;
+  font-style: italic;
+}
+
+.doc .callout {
+  margin: 18px 0;
+  padding: 14px 18px;
+  border-radius: 12px;
+  border: 1px solid #d9d2c2;
+  background: #fffdf8;
+}
+
+.doc .callout-note { border-left: 4px solid #3b82f6; }
+.doc .callout-tip { border-left: 4px solid #0f766e; }
+.doc .callout-warning { border-left: 4px solid #b6552d; background: #fff8f2; }
+
+.doc pre {
+  margin: 18px 0;
+  padding: 16px 18px;
+  overflow-x: auto;
+  border-radius: 12px;
+  background: #111827;
+  color: #e5e7eb;
+  font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.doc code {
+  font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+  background: rgba(148, 178, 255, 0.13);
+  border-radius: 4px;
+  padding: 0.08em 0.32em;
+}
+
+.doc pre code { background: none; padding: 0; font-size: inherit; }
+
+.doc table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 18px 0;
+  font-size: 15px;
+}
+
+.doc th, .doc td {
+  border: 1px solid #d9d2c2;
+  padding: 8px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.doc th { background: #efe9dc; font-weight: 700; }
+
+.doc .figure-caption, .doc .table-caption {
+  margin-top: 8px;
+  color: #5c6475;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+
+.doc .figure-block { margin: 24px 0; }
+.doc .figure-canvas { border-radius: 14px; }
+
+.doc .toc { margin: 18px 0 26px; padding: 14px 18px; border-radius: 12px; background: #fffdf8; border: 1px solid #e4ddcf; }
+.doc .toc-title { font-weight: 700; margin-bottom: 6px; }
+.doc .toc ol { list-style: none; padding: 0; margin: 0; }
+.doc .toc li { margin: 3px 0; }
+.doc .toc a { color: #263042; text-decoration: none; }
+.doc .toc-level-2 { padding-left: 18px; }
+.doc .toc-level-3 { padding-left: 36px; }
+.doc .toc-level-4 { padding-left: 54px; }

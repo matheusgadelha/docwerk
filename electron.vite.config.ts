@@ -7,7 +7,7 @@ export default defineConfig({
   main: {
     build: {
       rollupOptions: {
-        input: resolve(__dirname, 'src/main/index.ts'),
+        input: resolve(__dirname, 'src/main/docwerk.ts'),
         // Bundling ws breaks its optional native bufferutil/utf-8-validate
         // loading (bufferUtil.unmask is not a function at runtime).
         // electron-updater picks its platform updater with lazy require()s
@@ -20,7 +20,7 @@ export default defineConfig({
   },
   preload: {
     build: {
-      rollupOptions: { input: resolve(__dirname, 'src/preload/index.ts') },
+      rollupOptions: { input: resolve(__dirname, 'src/docwerk/preload.ts') },
     },
     resolve: { alias: { '@shared': shared } },
   },
@@ -29,12 +29,7 @@ export default defineConfig({
     build: {
       rollupOptions: {
         input: {
-          editor: resolve(__dirname, 'src/renderer/editor/index.html'),
-          present: resolve(__dirname, 'src/renderer/present/index.html'),
-          presenter: resolve(__dirname, 'src/renderer/presenter/index.html'),
-          print: resolve(__dirname, 'src/renderer/print/index.html'),
-          trim: resolve(__dirname, 'src/renderer/trim/index.html'),
-          raster: resolve(__dirname, 'src/renderer/raster/index.html'),
+          docwerk: resolve(__dirname, 'src/renderer/docwerk/index.html'),
         },
       },
     },

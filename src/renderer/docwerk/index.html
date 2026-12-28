@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; font-src 'self' data:; img-src 'self' doc: data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; frame-src 'self' doc:; connect-src 'self' doc:;"
+    />
+    <title>DocWerk</title>
+    <style id="doc-theme"></style>
+    <style id="page-print-style"></style>
+  </head>
+  <body>
+    <div id="toolbar">
+      <div class="bar-left">
+        <span class="brand">DocWerk</span>
+        <span id="doc-title"></span>
+      </div>
+      <div class="bar-center" id="toolbar-center"></div>
+      <div class="bar-right" id="toolbar-right"></div>
+    </div>
+    <div id="workspace">
+      <aside id="outline"></aside>
+      <main id="doc-scroll">
+        <div id="doc-page" class="doc-page doc"></div>
+      </main>
+      <aside id="inspector"></aside>
+    </div>
+    <footer id="status">
+      <span id="status-left"></span>
+      <span id="status-right"></span>
+    </footer>
+    <div id="menu-layer"></div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

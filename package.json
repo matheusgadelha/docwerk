@@ -1,19 +1,18 @@
 {
-  "name": "deckwerk",
-  "version": "0.4.0",
-  "description": "Cross-platform WYSIWYG slide editor with first-class video support",
+  "name": "docwerk",
+  "version": "0.1.0",
+  "description": "Local-first, HTML-native document editor for reports, documentation and editable figures",
   "author": "Vincent Sitzmann <sitzmann@mit.edu>",
-  "main": "out/main/index.js",
+  "main": "out/main/docwerk.js",
   "type": "module",
   "bin": {
-    "slide-agent": "bin/slide-agent"
+    "doc-agent": "bin/doc-agent"
   },
   "license": "MIT",
   "scripts": {
     "dev": "electron-vite dev",
-    "predev": "npm run build:collab",
     "precollab": "node scripts/check-collab-environment.cjs && node scripts/setup-importers.mjs && npm run build:collab",
-    "build": "tsc --noEmit && electron-vite build && npm run build:collab",
+    "build": "tsc --noEmit && electron-vite build",
     "build:export": "vite build --config vite.export.config.ts",
     "build:importer": "node scripts/build-importer.mjs",
     "setup:importers": "node scripts/setup-importers.mjs",
@@ -50,7 +49,7 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "export": "npm run build:export >/dev/null && vite-node --config vitest.config.ts scripts/export-deck.mts --",
-    "agent": "vite-node --config vitest.config.ts scripts/slide-agent.mts --",
+    "agent": "vite-node --config vitest.config.ts scripts/doc-agent.mts --",
     "tutorial:screenshots": "vite-node --config vitest.config.ts scripts/tutorial-screenshots/run.mts --",
     "collab": "vite-node --config vitest.config.ts scripts/collab-server.mts --",
     "build:collab": "vite build --config vite.collab.config.ts && vite build --config vite.bridge.config.ts && npm run build:export",

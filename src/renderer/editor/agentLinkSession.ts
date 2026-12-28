@@ -65,13 +65,18 @@ export async function disconnectAgentLink(): Promise<AgentLinkStatus> {
   return current;
 }
 
-/** Send one annotation as a prompt to the connected agent session. */
-export async function sendAgentAnnotation(annotation: AgentAnnotation): Promise<void> {
+/** Send raw prompt text to the connected agent session. */
+export async function sendAgentPromptText(text: string): Promise<void> {
   if (!api) throw new Error('Agent sessions are only available in the desktop app.');
   if (!current.connected) {
     throw new Error('No agent session is connected. Open Agent… and connect one first.');
   }
-  await api.send(formatAgentPrompt(annotation));
+  await api.send(text);
+}
+
+/** Send one slide annotation as a prompt to the connected agent session. */
+export async function sendAgentAnnotation(annotation: AgentAnnotation): Promise<void> {
+  await sendAgentPromptText(formatAgentPrompt(annotation));
 }
 
 /**

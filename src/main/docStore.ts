@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { parseDoc, type Doc } from '@shared/doc.js';
+import { emptyDoc, parseDoc, type Doc } from '@shared/doc.js';
 
 export const DOC_FILE = 'doc.json';
 export const DOC_THEME_FILE = 'theme.css';
@@ -196,7 +196,6 @@ export async function ensureDocFolder(dir: string, title?: string): Promise<Load
   if (existsSync(join(full, DOC_FILE))) return loadDocFolder(full);
   await mkdir(join(full, DOC_ASSETS_DIR), { recursive: true });
   await mkdir(join(full, DOC_EDIT_DIR), { recursive: true });
-  const { emptyDoc } = await import('@shared/doc.js');
   const doc = emptyDoc(title ?? full.split(/[\\/]/).filter(Boolean).pop() ?? 'Untitled document');
   await saveDocFolder(full, doc);
   await writeAtomic(join(full, DOC_THEME_FILE), DEFAULT_DOC_THEME);

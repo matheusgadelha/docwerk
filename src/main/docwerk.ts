@@ -1,4 +1,4 @@
-import { existsSync, watch, type FSWatcher } from 'node:fs';
+import { existsSync, statSync, watch, type FSWatcher } from 'node:fs';
 import { copyFile, mkdir, readFile } from 'node:fs/promises';
 import { basename, extname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -105,7 +105,8 @@ function docFromArgv(argv: readonly string[]): string | null {
   for (const arg of argv) {
     if (!arg || arg.startsWith('-')) continue;
     try {
-      if (existsSync(join(arg, 'doc.json'))) return resolve(arg);
+      if (!existsSync(arg)) continue;
+      if (existsSync(join(arg, 'doc.json')) || statSync(arg).isDirectory()) return resolve(arg);
     } catch {
       // Not a path; keep looking.
     }
@@ -257,7 +258,8 @@ app.whenReady().then(async () => {
   registerDocProtocol();
   registerIpc();
   win = createWindow();
-  const fromArgv = docFromArgv(process.argv);
+  const envOpen = process.env.DOCWERK_OPEN ?? process.env.DOCWERK_DOC ?? '';
+  const fromArgv = docFromArgv([...(envOpen ? [envOpen] : []), ...process.argv]);
   if (fromArgv) await openDocumentFolder(fromArgv);
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) win = createWindow();

@@ -10,7 +10,7 @@
   },
   "license": "MIT",
   "scripts": {
-    "dev": "electron-vite dev",
+    "dev": "node scripts/dev.mjs",
     "precollab": "node scripts/check-collab-environment.cjs && node scripts/setup-importers.mjs && npm run build:collab",
     "build": "tsc --noEmit && electron-vite build",
     "build:export": "vite build --config vite.export.config.ts",

@@ -21,8 +21,8 @@ references use `<a data-ref="fig:pipeline">`.
 
 ## 2. Edit through authoring HTML
 
-Export a page, edit its HTML, apply it (or save it under `edit/` while the
-document is open in DocWerk):
+Export a page, edit its HTML, then apply it (DocWerk reloads the open document
+when `doc.json` changes on disk):
 
     doc-agent inspect . --html --section <headingBlockId> > /tmp/edit.html
     # or: doc-agent inspect . --html > /tmp/edit.html      (whole document)

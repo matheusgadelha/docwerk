@@ -67,8 +67,8 @@ connectors, DOCX/Markdown export, multiple document tabs.
 | Area | Decision | Why |
 | --- | --- | --- |
 | Layout model | **Flow blocks + embedded figure canvases** (hybrid). Prose is reflowable; figures are fixed-aspect mini-canvases. | Long-form text must reflow and wrap; diagrams/figures need DeckWerk's precise editing. |
-| Prose editing | **ProseMirror** for inline/flow text (headings, paragraphs, lists, blockquote, code, tables), with custom node views for figure, math, TOC, callout. | Selection, input rules, undo/redo, paste, tables and cross-block editing are already solved; avoids rebuilding DeckWerk's canvas text editor for flow. |
-| Canonical storage | `doc.json` stores **plain `DocBlock[]`** (inline HTML strings), not raw ProseMirror JSON. | Agent CLI, diffing, comments, export and collab stay readable; PM state is rebuilt on load and serialized on change. |
+| Prose editing | **DeckWerk-style `contenteditable`**, adapted: every rich block is a `contenteditable` host built on DeckWerk's existing caret, text-sealing, paste-safety and inline-formatting machinery; a new block-level bridge handles splitting, merging, lists/tables and undo. **No new rich-text dependency.** | Reuses the editor engine DeckWerk already proves out, keeps inline HTML as the model, and adds no framework to the app. |
+| Canonical storage | `doc.json` stores **plain `DocBlock[]`** (inline HTML strings), exactly what the `contenteditable` hosts edit. | Agent CLI, diffing, comments, export and collab stay readable; the editor DOM is serialized back to block HTML on commit. |
 | Block identity | Every block has a stable `id` (e.g. `blk_…`); edits are block-level ops. | Comments, cross-refs, undo, agent edits and future CRDT all address blocks by id. |
 | Figures | Reuse DeckWerk's element schema + rendering/canvas core for a `figure` block; drop slide-only features. | Vector diagrams, shapes, text, images, code/web already exist and are agent-compatible. |
 | Math/code | Reuse DeckWerk's KaTeX and Shiki/code-block rendering. | Existing libraries and styling. |
@@ -77,10 +77,12 @@ connectors, DOCX/Markdown export, multiple document tabs.
 | Collaboration | Out of scope for v1; use serializable block ops + ids so the DeckWerk collab approach can be ported. | Avoid blocking v1 on merge semantics for rich text. |
 | Repo | Independent DocWerk repo forked from the DeckWerk fork; shared code copied/renamed, not a runtime dependency on DeckWerk. | Keep DeckWerk stable for slides; diverge freely. |
 
-**Open decision to validate in Phase 2 spike:** ProseMirror is the
-recommendation; if pulling it in proves awkward for custom nodes, fallback is
-adapting DeckWerk's contenteditable text engine block-by-block. Do not start
-prose editing without a 1–2 day spike of the chosen approach.
+**Editing engine boundary:** Do not add a rich-text framework. First extract
+the reusable single-text-box editing pieces out of DeckWerk's large
+`canvas.ts` into `src/renderer/editor/text/`, then layer DocWerk's block model
+(splitting, merging, block selection, lists/tables, store-level undo) on top.
+Keep that boundary clean so the contenteditable DOM never becomes the source
+of truth — `doc.json` / `DocBlock[]` always is.
 
 ---
 
@@ -184,25 +186,68 @@ from `deckDiff.ts`/`comments.ts` so undo never eats comment threads.
   or explicit `.doc-h1`, `.doc-code`, `.doc-table`, `.figure-caption`).
   Keep DeckWerk convention: theme authored by user, editor never rewrites it.
 
-### Prose editing (ProseMirror)
+### Prose editing (DeckWerk contenteditable, adapted)
 
-- `src/renderer/editor/prose/schema.ts` maps `DocBlock` types to PM nodes:
-  heading, paragraph, bullet/ordered list, blockquote, code_block, table
-  (prosemirror-tables), hard_break; inline marks; custom nodes for
-  `figure`, `math_inline`/`math_block`, `toc`, `divider`, `callout`.
-- `src/renderer/editor/prose/bridge.ts`: load `DocBlock[]` → PM doc; on change
-  serialize back to `DocBlock[]` preserving block ids (node attr `id`), emit
-  doc ops/diff for `EditorStore`.
-- Node views:
-  - `figure` node view mounts the figure canvas, handles selection outline,
-    caption editing, label editing, "Edit figure" enter/exit.
-  - `math` uses KaTeX render + click-to-edit source popover.
-  - `code` uses DeckWerk's code-block editor/display.
-  - `toc` is derived/readonly in editor (insert from Insert menu).
-- Block-level affordances outside PM: hover gutter with add-block, drag
-  handle, block menu (duplicate/delete/move up/down), comment bubble.
-- Undo/redo: PM history for text; store-level snapshots for structural/doc
-  ops; unify at `EditorStore` level so one Ctrl+Z ordering (commit checkpoints).
+No new text-editor dependency. DeckWerk already edits rich text in
+`contenteditable` hosts inside `canvas.ts` (sealing text chunks, caret
+preservation, formatting commands, paste sanitization, code/math inline
+handling). DocWerk moves that machinery into `src/renderer/editor/text/` and
+wraps it in a block-level editing layer.
+
+**Text engine (`src/renderer/editor/text/`, extracted from DeckWerk `canvas.ts`)**
+
+- Single-host editing: `contenteditable` element, `beforeinput`/`input`
+  handling, caret save/restore (`caretPath.ts`), HTML sealing at edit
+  boundaries (`sealTextChunk`-style commit), inline formatting actions
+  (bold/italic/code/link/…), clipboard copy/cut/paste and paste cleaning
+  (`htmlSafety.ts`, `styleClipboard.ts`), IME-safe input.
+- Pure helpers for selection/caret extraction, block text offsets and allowed
+  inline tag/attribute filtering; these are unit-testable without a browser
+  through jsdom where possible.
+
+**Block editing layer (`src/renderer/editor/blocks/`)**
+
+- Each rich prose block renders one editor host: heading, paragraph,
+  quote/callout, and figure caption (single host); lists render one host per
+  `<li>`; tables one host per cell. The host carries `data-block-id` (plus
+  item/cell indexes) and its sanitized inline HTML is the model's `html`.
+- **Commit path:** on pause/blur/structural action, serialize the host DOM to
+  sanitized inline HTML and emit a `replaceBlock` (or whole-list/table) op to
+  `EditorStore`; the store remains the single source of truth and re-renders
+  only when the external state differs. Typing bursts coalesce into one undo
+  commit.
+- **Block transitions:** Enter at end of heading → new paragraph; Enter in a
+  paragraph splits it at the caret; Enter in a list item creates a new item
+  (empty item exits the list on a second Enter); Backspace at block start
+  merges with the previous block or converts type; Tab/Shift-Tab nest/unnest
+  list items and move between table cells. Extract a caret-relative range
+  (DOM `Range` → text offsets) and rebuild HTML for both halves.
+- **Selection & block operations:** single-block text selection as normal;
+  drag-select across blocks uses browser selection for copy/cut/delete of the
+  covered text, then the store reconciles touched blocks; block selection
+  (gutter click / Escape) supports move/duplicate/delete/type change for whole
+  blocks.
+- **Atomic, non-editable blocks:** `figure`, `math`, `code`, `table` wrapper,
+  `toc`, `divider` are ordinary DOM elements, not contenteditable. `math` and
+  `code` reuse DeckWerk's math/code editing (KaTeX/Shiki/CodeMirror);
+  `figure` mounts the figure canvas and its caption uses the text engine.
+- **Undo/redo:** centralized in `EditorStore`. Ctrl/Cmd+Z and Shift+Z are
+  intercepted and routed to the store's undo/redo stack (native
+  contenteditable undo is disabled or normalized), so text commits and block
+  operations share one linear history. The store keeps document snapshots/ops
+  for undo, not browser DOM state.
+- **Block affordances:** hover gutter with add-block, drag handle, block menu
+  (duplicate/delete/move up/down/change type), comment bubble; a block is
+  never re-rendered while it is the active editor host unless an external
+  state change requires it (same preservation discipline as DeckWerk's
+  comment popover and canvas text boxes).
+- **Known limits to accept for v1:** no collaborative co-editing yet; complex
+  cross-block rich-text operations (e.g. formatting a selection spanning a
+  heading, paragraph and table) can degrade to per-block operations; tables
+  edit cells, not spreadsheet features. Inline range comments and
+  citations come later. These limits are deliberate to avoid pulling in a
+  rich-text framework; the block model leaves room to improve them later.
+
 
 ### Editor shell
 
@@ -392,6 +437,7 @@ Authoring HTML grammar (`src/shared/docHtml.ts`, `docMeasure.ts`):
 | `src/main/exportDeck.ts`, `exportPlayer.ts`, print/PDF paths | new `exportDocument.ts` (HTML bundle, print HTML, PDF) |
 | `src/main/index.ts` | rewrite IPC wiring: doc open/new/save, theme, doc state, agent link, export, export/import |
 | `src/preload/index.ts`, `src/shared/ipc.ts` | rename channels (`doc:*`, `theme:*`, `agentLink:*`, `export:*`) |
+| `src/renderer/editor/canvas.ts` text editing | extract to `src/renderer/editor/text/` (sealing, caret, paste, formatting) and `blocks/` (contenteditable per block, split/merge, block selection) |
 | `src/renderer/editor/main.ts` | DocWerk editor shell (outline, flow, inspector, toolbar) |
 | `src/renderer/editor/store.ts` | adapted `EditorStore` with doc ops/undo/save |
 | `src/renderer/editor/canvas.ts` + player render | extract `src/renderer/figure/` + `src/renderer/elements/` (canvas subset) |
@@ -471,16 +517,23 @@ Effort estimates are rough for one developer.
   paragraphs, lists, code, math, table, figure (static image element initially),
   caption, TOC, resolved reference.
 
-### Phase 2 — Editor shell + prose editing (5–8 days)
+### Phase 2 — Editor shell + prose editing (6–9 days)
 
-- [ ] ProseMirror spike (1–2 days): schema, load/save bridge, contenteditable
-      block editing, lists, code, tables; decision check vs DeckWerk editor.
-- [ ] `EditorStore` with doc ops, undo/redo, dirty/save queue, external file
-      reload; ProseMirror selection ↔ block selection; comment markers hooks.
+- [ ] Extract DeckWerk's single-host text editing out of `canvas.ts` into
+      `src/renderer/editor/text/` (sealing/commit, caret save/restore, paste
+      sanitation, formatting commands, IME-safe input) and keep a minimal
+      harness proving edit → serialize → reload on one paragraph.
+- [ ] Block editing layer: contenteditable hosts per heading/paragraph/list
+      item/table cell/caption, commit on pause/blur, Enter/Backspace
+      split/merge/type changes, list item and table-cell navigation, block
+      selection gutter (move/duplicate/delete).
+- [ ] `EditorStore` with doc ops, undo/redo (intercepting native contenteditable
+      undo), dirty/save queue, external file reload; block selection ↔ comment
+      markers hooks.
 - [ ] App shell: toolbar (brand, File, Insert menu, Export, Agent robot),
       outline panel, inspector (document/page/block), status bar.
 - [ ] Block affordances: insert after, drag/reorder, delete, duplicate, block
-      menu; math/code/table node views; theme.css editor/theme panel? (at
+      menu; math/code/table block views; theme.css editor/theme panel? (at
       minimum theme reload).
 - **Done when:** create a new document from scratch; write headings,
       paragraphs, lists, quote, code, math, table; reorder blocks; undo/redo;
@@ -490,7 +543,7 @@ Effort estimates are rough for one developer.
 
 - [ ] Extract `src/renderer/elements/` renderers (text, shape/path, image,
       code, web) from DeckWerk player; unit/render checks.
-- [ ] `figure` block node view + `FigureCanvas`: selection, drag, resize,
+- [ ] `figure` block view + `FigureCanvas`: selection, drag, resize,
       rotate, shape insert, line/arrow, text edit, image insert/paste, delete,
       z-order, copy/paste; text/shape inspector.
 - [ ] Figure mode enter/exit, caption/label editing, autosize/aspect, scaled
@@ -559,8 +612,10 @@ Effort estimates are rough for one developer.
   isolation; HTML authoring compile (`docHtml`); prompt formatter doc context;
   target parsing; Pi bridge/extension (port existing tests); export HTML
   snapshots; TOC generation.
-- **jsdom UI tests:** block components, comment popover flow (`agentLinkComments`
-  port), AgentLinkCard, AgentPanel icons/tooltips, editor store undo/redo.
+- **jsdom UI tests:** block components, text host HTML serialization and
+  allowed-tag filtering, block split/merge helpers, undo/redo coalescing,
+  comment popover flow (`agentLinkComments` port), AgentLinkCard, AgentPanel
+  icons/tooltips, editor store.
 - **Desktop Electron E2E** (`test/support/desktopEditorSession.ts` adapted):
   launch DocWerk on a fixture doc; type/edit prose; insert figure + shapes;
   add comment on a paragraph/caption; Send to agent with fake OpenCode server;
@@ -578,7 +633,7 @@ Effort estimates are rough for one developer.
 
 | Risk | Mitigation |
 | --- | --- |
-| Prose editing (selection, IME, paste, tables) eats the schedule | ProseMirror first; 1–2 day spike before Phase 2 continues; defer inline comments/citations. |
+| Custom block editing (selection across blocks, IME, paste, splitting/merging, tables) eats the schedule | Extract DeckWerk's proven single-host machinery first; commit through the store; keep v1 selection scope explicit; test paste/IME/split/merge early; defer inline range comments/citations. No rich-text framework dependency is added. |
 | Flow layout vs DeckWerk canvas coupling | Isolate reused render/element code under `src/renderer/elements/`; fake a minimal `FigureCanvas` API early. |
 | PDF layout quality (page breaks, TOC page numbers, footnotes) | v1 uses Chromium print CSS + page-number footer; schedule measured paginator only after export API stable. |
 | Feature creep (docs tools are endless) | Lock v1 table (Section 1); reject citations/DOCX/collab to Phase 7. |
@@ -591,12 +646,14 @@ Effort estimates are rough for one developer.
 
 ## 14. Open questions to settle before/inside Phase 2
 
-1. ProseMirror vs adapting DeckWerk's contenteditable: run the spike, pick one.
-2. TOC/footnote page numbers: accept link-only TOC in v1 PDF? (Suggested yes.)
-3. Do figures need `wide`/full-bleed widths in v1, or column width only?
-4. Keep video/audio blocks available in figures later, or permanently drop?
-5. Bibliography/citations scope (CSL JSON + BibTeX) for Phase 7?
-6. Name of the authoring CLI: `doc-agent` (suggested) vs `docwerk-agent`.
+1. TOC/footnote page numbers: accept link-only TOC in v1 PDF? (Suggested yes.)
+2. Do figures need `wide`/full-bleed widths in v1, or column width only?
+3. Keep video/audio blocks available in figures later, or permanently drop?
+4. Bibliography/citations scope (CSL JSON + BibTeX) for Phase 7?
+5. Name of the authoring CLI: `doc-agent` (suggested) vs `docwerk-agent`.
+6. How far block text selection should go in v1: single-block selection plus
+   browser selection copy/cut/delete across blocks is the baseline; richer
+   multi-block formatting can follow once the block layer is stable.
 7. Repo remote: create `matheusgadelha/docwerk` on GitHub and set origin/tracking.
 
 ---
@@ -609,4 +666,6 @@ Effort estimates are rough for one developer.
 - [ ] Rename package/app identity; remove slide-only build entry points.
 - [ ] Create `demo-doc` fixture (target report: title, authors, 3 sections,
       TOC block, figure with caption/label, cross-ref, table, code, math).
-- [ ] Run the ProseMirror spike and lock the editing decision.
+- [ ] Extract the reusable single-host text-editing pieces from DeckWerk's
+      `canvas.ts` into `src/renderer/editor/text/` and prove a paragraph
+      edit → serialize → reload loop.

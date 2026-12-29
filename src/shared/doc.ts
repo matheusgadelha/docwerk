@@ -34,11 +34,11 @@ export const PageSettingsSchema = z.object({
   size: PageSizeSchema.default('letter'),
   /** Page margins in CSS pixels. */
   margins: z.object({
-    top: z.number().min(0).default(88),
-    right: z.number().min(0).default(88),
-    bottom: z.number().min(0).default(88),
-    left: z.number().min(0).default(88),
-  }).default({ top: 88, right: 88, bottom: 88, left: 88 }),
+    top: z.number().min(0).default(72),
+    right: z.number().min(0).default(72),
+    bottom: z.number().min(0).default(72),
+    left: z.number().min(0).default(72),
+  }).default({ top: 72, right: 72, bottom: 72, left: 72 }),
 });
 
 const BlockBase = z.object({
@@ -161,7 +161,7 @@ export const DocSchema = z.object({
   authors: z.array(z.string()).default([]),
   date: z.string().optional(),
   theme: z.string().default('theme.css'),
-  page: PageSettingsSchema.default({ size: 'letter', margins: { top: 88, right: 88, bottom: 88, left: 88 } }),
+  page: PageSettingsSchema.default({ size: 'letter', margins: { top: 72, right: 72, bottom: 72, left: 72 } }),
   bibliography: z.array(CitationSchema).default([]),
   blocks: z.array(DocBlockSchema).default([]),
 });
@@ -205,7 +205,7 @@ export function emptyDoc(title = 'Untitled document'): Doc {
     version: DOC_VERSION,
     title,
     theme: 'theme.css',
-    page: { size: 'letter', margins: { top: 88, right: 88, bottom: 88, left: 88 } },
+    page: { size: 'letter', margins: { top: 72, right: 72, bottom: 72, left: 72 } },
     blocks: [
       { id: makeBlockId(), type: 'heading', level: 1, html: title },
       { id: makeBlockId(), type: 'paragraph', html: '' },

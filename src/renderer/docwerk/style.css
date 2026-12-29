@@ -154,8 +154,8 @@ body {
   padding-top: 7px;
   border-top: 1px solid rgb(20 24 33 / 18%);
   color: #4b5565;
-  font-size: 11.5px;
-  line-height: 1.42;
+  font-size: 9.5px;
+  line-height: 1.38;
 }
 .page-notes[hidden] { display: none; }
 .page-footnote { display: flex; gap: 6px; cursor: pointer; }
@@ -167,7 +167,7 @@ body {
   bottom: calc(var(--margin-bottom) * 0.38);
   left: 0;
   color: #7b8494;
-  font-size: 11px;
+  font-size: 9px;
   letter-spacing: 0.04em;
   text-align: center;
   pointer-events: none;
@@ -349,8 +349,8 @@ body {
 .heading-number { flex: 0 0 auto; min-width: 2.2em; color: #a89c83; font: 500 0.62em/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; text-align: right; user-select: none; }
 .heading-row > h1, .heading-row > h2, .heading-row > h3, .heading-row > h4 { flex: 1; min-width: 0; }
 
-.doc-list { margin: 12px 0; padding-left: 28px; }
-.doc-list li { margin: 4px 0; }
+.doc-list { margin: 6px 0; padding-left: 20px; }
+.doc-list li { margin: 2px 0; }
 .list-item-host { min-height: 1em; }
 
 .table-figure { margin: 18px 0; }
@@ -383,12 +383,12 @@ body {
   resize: vertical;
   background: #111827;
   color: #e5e7eb;
-  font: 13.5px/1.55 "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  font: 10.5px/1.45 "SF Mono", ui-monospace, Menlo, Consolas, monospace;
   white-space: pre;
   tab-size: 2;
   outline: none;
 }
-.code-caption { padding: 6px 16px 10px; color: #94a3b8; font-size: 12px; outline: none; }
+.code-caption { padding: 4px 12px 8px; color: #94a3b8; font-size: 10px; outline: none; }
 .code-caption:empty::before { content: attr(data-placeholder); color: #64748b; }
 
 .math-block { margin: 18px 0; padding: 14px 12px; border-radius: 10px; border: 1px dashed #d7cfbf; cursor: pointer; }

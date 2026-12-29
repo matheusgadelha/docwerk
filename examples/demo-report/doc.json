@@ -16,6 +16,36 @@
       "left": 72
     }
   },
+  "bibliography": [
+    {
+      "id": "cooley1965",
+      "type": "article",
+      "authors": [
+        "James W. Cooley",
+        "John W. Tukey"
+      ],
+      "title": "An algorithm for the machine calculation of complex Fourier series",
+      "year": "1965",
+      "container": "Mathematics of Computation",
+      "volume": "19",
+      "pages": "297–301",
+      "doi": "10.1090/S0025-5718-1965-0197833-3"
+    },
+    {
+      "id": "sitzmann2020",
+      "type": "article",
+      "authors": [
+        "Vincent Sitzmann",
+        "Julien N. P. Martel",
+        "William Gruss",
+        "Gordon Wetzstein"
+      ],
+      "title": "Implicit Neural Representations with Periodic Activation Functions",
+      "year": "2020",
+      "container": "Advances in Neural Information Processing Systems",
+      "url": "https://arxiv.org/abs/2006.09661"
+    }
+  ],
   "blocks": [
     {
       "id": "blk-title",
@@ -174,7 +204,7 @@
             "id": "fig-arrow-1",
             "x": 272,
             "y": 179,
-            "w": 34,
+            "w": 36,
             "h": 2,
             "rot": 0,
             "z": 0,
@@ -192,13 +222,14 @@
             "arrowStart": false,
             "arrowEnd": true,
             "connectorFrom": "fig-box-1",
-            "connectorTo": "fig-box-2"
+            "connectorTo": "fig-box-2",
+            "control": null
           },
           {
             "id": "fig-arrow-2",
             "x": 552,
             "y": 179,
-            "w": 34,
+            "w": 36,
             "h": 2,
             "rot": 0,
             "z": 0,
@@ -216,13 +247,14 @@
             "arrowStart": false,
             "arrowEnd": true,
             "connectorFrom": "fig-box-2",
-            "connectorTo": "fig-box-3"
+            "connectorTo": "fig-box-3",
+            "control": null
           },
           {
             "id": "fig-arrow-3",
             "x": 832,
             "y": 179,
-            "w": 34,
+            "w": 36,
             "h": 2,
             "rot": 0,
             "z": 0,
@@ -240,7 +272,8 @@
             "arrowStart": false,
             "arrowEnd": true,
             "connectorFrom": "fig-box-3",
-            "connectorTo": "fig-box-4"
+            "connectorTo": "fig-box-4",
+            "control": null
           },
           {
             "id": "fig-label-1",
@@ -284,8 +317,8 @@
           },
           {
             "id": "fig-label-3",
-            "x": 600,
-            "y": 165,
+            "x": 610,
+            "y": 157,
             "w": 220,
             "h": 40,
             "rot": 0,
@@ -354,8 +387,8 @@
         "elements": [
           {
             "id": "phase-image",
-            "x": 0,
-            "y": 0,
+            "x": -4,
+            "y": 8,
             "w": 1040,
             "h": 640,
             "rot": 0,
@@ -440,36 +473,6 @@
     {
       "id": "blk-divider",
       "type": "divider"
-    }
-  ],
-  "bibliography": [
-    {
-      "id": "cooley1965",
-      "type": "article",
-      "authors": [
-        "James W. Cooley",
-        "John W. Tukey"
-      ],
-      "title": "An algorithm for the machine calculation of complex Fourier series",
-      "year": "1965",
-      "container": "Mathematics of Computation",
-      "volume": "19",
-      "pages": "297–301",
-      "doi": "10.1090/S0025-5718-1965-0197833-3"
-    },
-    {
-      "id": "sitzmann2020",
-      "type": "article",
-      "authors": [
-        "Vincent Sitzmann",
-        "Julien N. P. Martel",
-        "William Gruss",
-        "Gordon Wetzstein"
-      ],
-      "title": "Implicit Neural Representations with Periodic Activation Functions",
-      "year": "2020",
-      "container": "Advances in Neural Information Processing Systems",
-      "url": "https://arxiv.org/abs/2006.09661"
     }
   ]
 }

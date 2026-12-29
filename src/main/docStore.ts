@@ -11,7 +11,7 @@ export const DOC_EDIT_DIR = 'edit';
 export const DEFAULT_DOC_THEME = `/* DocWerk theme: typography, colours and figure styles. The editor never rewrites this file. */
 
 .doc {
-  background: #f7f4ee;
+  background: #ffffff;
   color: #141821;
   font-family: "Helvetica Neue", Inter, system-ui, -apple-system, sans-serif;
   font-size: 12px;

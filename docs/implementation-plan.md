@@ -16,8 +16,10 @@
 > - live collaboration: three-way doc merge (`src/shared/docMerge.ts`),
 >   WebSocket server (`src/server/docCollabServer.ts`), renderer client/panel
 >   (`collab.ts`, `collabPanel.ts`), Share toolbar button and `collab:doc`.
-> Remaining: Markdown/EPUB export, tracked changes, figure path-point editing,
-> dedicated GitHub remote.
+> DocWerk now lives at `origin` = https://github.com/matheusgadelha/docwerk
+> (branch `docwerk`, pushed); the original DeckWerk fork is the `deckwerk-fork`
+> remote. Remaining: Markdown/EPUB export, tracked changes, figure path-point
+> editing.
 
 DocWerk is a local-first, HTML-native **document** editor: long-form reports,
 documentation and explainers with prose, editable vector figures/diagrams,

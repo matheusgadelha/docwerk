@@ -1,5 +1,7 @@
 # DocWerk
 
+Repository: <https://github.com/matheusgadelha/docwerk> (the fork of DeckWerk is kept as the `deckwerk-fork` remote).
+
 A local-first, HTML-native **document** editor for technical reports,
 documentation and explainers: long-form prose, editable vector figures and
 diagrams, math, code, tables, cross-references, comments, and **Send to agent**
@@ -91,9 +93,8 @@ link and Pi bridge extension; live collaboration (host/join, three-way merge,
 presence); external-change watcher; `doc-agent`
 context/inspect/apply/comments/bibliography/validate/new/export; demo report.
 
-Still to do: Markdown/EPUB export, tracked changes, path-point editing in
-figures, and a dedicated DocWerk GitHub remote (`origin` still points at the
-DeckWerk fork).
+Still to do: Markdown/EPUB export, tracked changes and path-point editing in
+figures.
 
 ## Development
 

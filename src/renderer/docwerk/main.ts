@@ -1316,8 +1316,30 @@ async function exportPdf(): Promise<void> {
 
 interface MenuItem {
   label: string;
+  icon?: string;
   action: () => void;
 }
+
+function menuIcon(body: string): string {
+  return `<svg class="ui-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+}
+
+const INSERT_ICONS = {
+  paragraph: menuIcon('<path d="M9.5 3v10M12 3v10M9.5 3H6.8a2.8 2.8 0 0 0 0 5.6h2.7"/>'),
+  h1: menuIcon('<path d="M2.5 3.5v9M7.5 3.5v9M2.5 8h5M11.5 6l1.5-1.5v8"/>'),
+  h2: menuIcon('<path d="M2.5 3.5v9M7.5 3.5v9M2.5 8h5M10.5 6.3a1.7 1.7 0 0 1 3.2.8c0 1.3-1.6 2-3.2 3.8v.6h3.5"/>'),
+  h3: menuIcon('<path d="M2.5 3.5v9M7.5 3.5v9M2.5 8h5M10.6 5.5a1.6 1.6 0 0 1 3 .7c0 .8-.5 1.3-1.4 1.5 1 .2 1.6.8 1.6 1.7a1.8 1.8 0 0 1-3.3 1"/>'),
+  bulletList: menuIcon('<circle cx="3" cy="4.5" r="1" fill="currentColor" stroke="none"/><circle cx="3" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="3" cy="11.5" r="1" fill="currentColor" stroke="none"/><path d="M6 4.5h7.5M6 8h7.5M6 11.5h7.5"/>'),
+  orderedList: menuIcon('<path d="M2.6 4.2l.9-.8v3M2.4 10.6a1.1 1.1 0 0 1 2 .5c0 .7-.8 1.1-2 2.1v.3h2.2M6.5 4.5h7M6.5 8h7M6.5 11.5h7"/>'),
+  quote: menuIcon('<path d="M3 4v8M6.5 5.5h6.5M6.5 8.5h5M6.5 11.5h6"/>'),
+  callout: menuIcon('<rect x="2" y="3" width="12" height="10" rx="2"/><path d="M8 6.8v3.2M8 5h.01"/>'),
+  code: menuIcon('<path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5M9.2 3.2 6.8 12.8"/>'),
+  math: menuIcon('<path d="M12.5 3.5H4.2l4.1 4.5-4.1 4.5h8.3"/>'),
+  table: menuIcon('<rect x="2" y="3" width="12" height="10" rx="1.4"/><path d="M2 6.5h12M2 9.8h12M6.5 3v10M10.5 3v10"/>'),
+  figure: menuIcon('<rect x="2" y="3" width="12" height="10" rx="1.8"/><circle cx="5.6" cy="6.2" r="1.1"/><path d="M2.5 11.2 6 8l2.5 2.4 2-1.8 3 2.6"/>'),
+  toc: menuIcon('<path d="M2.5 4h11M4.5 7.2h9M4.5 10.4h9M6.5 13h7"/>'),
+  divider: menuIcon('<path d="M2 8h12"/>'),
+};
 
 function closeMenus(): void {
   document.querySelectorAll('.menu-popover').forEach((node) => node.remove());
@@ -1336,7 +1358,16 @@ function openMenu(anchor: HTMLElement, items: MenuItem[]): void {
     const button = document.createElement('button');
     button.type = 'button';
     button.role = 'menuitem';
-    button.textContent = item.label;
+    if (item.icon) {
+      const iconSpan = document.createElement('span');
+      iconSpan.className = 'menu-item-icon';
+      iconSpan.innerHTML = item.icon;
+      const labelSpan = document.createElement('span');
+      labelSpan.textContent = item.label;
+      button.append(iconSpan, labelSpan);
+    } else {
+      button.textContent = item.label;
+    }
     button.addEventListener('click', () => {
       closeMenus();
       item.action();
@@ -1552,26 +1583,46 @@ function buildToolbar(): void {
   openButton.id = 'open-doc-button';
   barLeft.append(openButton);
 
+  const quickInsertGroup = document.createElement('div');
+  quickInsertGroup.className = 'toolbar-insert-group';
+  const quickInsertBtn = (icon: string, title: string, action: () => void): HTMLButtonElement => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ui-icon-button toolbar-quick-insert';
+    btn.title = title;
+    btn.setAttribute('aria-label', title);
+    btn.innerHTML = icon;
+    btn.addEventListener('mousedown', (event) => event.preventDefault());
+    btn.addEventListener('click', action);
+    return btn;
+  };
+  quickInsertGroup.append(
+    quickInsertBtn(INSERT_ICONS.figure, 'Insert figure', () => insertBlock('figure')),
+    quickInsertBtn(INSERT_ICONS.table, 'Insert table', () => insertBlock('table')),
+    quickInsertBtn(INSERT_ICONS.math, 'Insert math block', () => insertBlock('math')),
+    quickInsertBtn(INSERT_ICONS.code, 'Insert code block', () => insertBlock('code')),
+  );
+
   const insert = document.createElement('button');
   insert.type = 'button';
-  insert.className = 'toolbar-text-button';
-  insert.textContent = 'Insert';
+  insert.className = 'toolbar-text-button toolbar-insert-button';
+  insert.innerHTML = `${PLUS_ICON}<span>Insert</span>`;
   insert.title = 'Insert a block';
   insert.addEventListener('click', () => openMenu(insert, [
-    { label: 'Paragraph', action: () => insertBlock('paragraph') },
-    { label: 'Heading 1', action: () => insertBlock('heading', { level: 1 }) },
-    { label: 'Heading 2', action: () => insertBlock('heading', { level: 2 }) },
-    { label: 'Heading 3', action: () => insertBlock('heading', { level: 3 }) },
-    { label: 'Bulleted list', action: () => insertBlock('list') },
-    { label: 'Numbered list', action: () => insertBlock('list', { ordered: true }) },
-    { label: 'Quote', action: () => insertBlock('quote') },
-    { label: 'Callout', action: () => insertBlock('callout') },
-    { label: 'Code block', action: () => insertBlock('code') },
-    { label: 'Math block', action: () => insertBlock('math') },
-    { label: 'Table', action: () => insertBlock('table') },
-    { label: 'Figure', action: () => insertBlock('figure') },
-    { label: 'Table of contents', action: () => insertBlock('toc') },
-    { label: 'Divider', action: () => insertBlock('divider') },
+    { label: 'Paragraph', icon: INSERT_ICONS.paragraph, action: () => insertBlock('paragraph') },
+    { label: 'Heading 1', icon: INSERT_ICONS.h1, action: () => insertBlock('heading', { level: 1 }) },
+    { label: 'Heading 2', icon: INSERT_ICONS.h2, action: () => insertBlock('heading', { level: 2 }) },
+    { label: 'Heading 3', icon: INSERT_ICONS.h3, action: () => insertBlock('heading', { level: 3 }) },
+    { label: 'Bulleted list', icon: INSERT_ICONS.bulletList, action: () => insertBlock('list') },
+    { label: 'Numbered list', icon: INSERT_ICONS.orderedList, action: () => insertBlock('list', { ordered: true }) },
+    { label: 'Quote', icon: INSERT_ICONS.quote, action: () => insertBlock('quote') },
+    { label: 'Callout', icon: INSERT_ICONS.callout, action: () => insertBlock('callout') },
+    { label: 'Code block', icon: INSERT_ICONS.code, action: () => insertBlock('code') },
+    { label: 'Math block', icon: INSERT_ICONS.math, action: () => insertBlock('math') },
+    { label: 'Table', icon: INSERT_ICONS.table, action: () => insertBlock('table') },
+    { label: 'Figure', icon: INSERT_ICONS.figure, action: () => insertBlock('figure') },
+    { label: 'Table of contents', icon: INSERT_ICONS.toc, action: () => insertBlock('toc') },
+    { label: 'Divider', icon: INSERT_ICONS.divider, action: () => insertBlock('divider') },
   ]));
 
   const formatButton = (text: string, title: string, action: () => void): HTMLButtonElement => {
@@ -1601,8 +1652,18 @@ function buildToolbar(): void {
   commentButton.innerHTML = COMMENT_ICON;
   commentButton.addEventListener('mousedown', (event) => event.preventDefault());
   commentButton.addEventListener('click', () => openCommentForSelection());
+
+  const sep = () => {
+    const el = document.createElement('span');
+    el.className = 'toolbar-sep';
+    el.setAttribute('aria-hidden', 'true');
+    return el;
+  };
+
   toolbarCenter.append(
     insert,
+    quickInsertGroup,
+    sep(),
     formatButton('B', 'Bold (Ctrl+B)', () => formatInline('strong')),
     formatButton('I', 'Italic (Ctrl+I)', () => formatInline('em')),
     formatButton('</>', 'Inline code', () => formatInline('code')),

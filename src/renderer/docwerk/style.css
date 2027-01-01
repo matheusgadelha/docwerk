@@ -74,6 +74,40 @@ body {
 }
 .toolbar-button { padding: 4px 6px; }
 .toolbar-text-button { padding: 4px 10px; }
+.toolbar-insert-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px 4px 7px;
+}
+.toolbar-insert-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+}
+.toolbar-quick-insert {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+}
+.toolbar-quick-insert:hover:not(:disabled) {
+  background: var(--panel-2);
+  color: var(--text);
+}
+.toolbar-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--line);
+  margin: 0 2px;
+}
 .toolbar-format-button {
   min-width: 28px;
   padding: 3px 7px;
@@ -907,13 +941,26 @@ body.block-dragging, body.block-dragging * { cursor: grabbing !important; user-s
   box-shadow: 0 14px 38px rgb(0 0 0 / 50%);
 }
 .menu-popover button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 6px 10px;
   border: 0;
   border-radius: 5px;
   background: transparent;
   text-align: left;
 }
+.menu-item-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
 .menu-popover button:hover:not(:disabled) { background: var(--accent); color: #fff; }
+.menu-popover button:hover:not(:disabled) .menu-item-icon { color: #fff; }
 
 /* --- citation popover and references --- */
 

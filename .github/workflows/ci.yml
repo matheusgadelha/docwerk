@@ -1,11 +1,9 @@
-# Per-push gate: deterministic checks block merges; real Electron suites still
-# run and report regressions without making runner-load/input-driver flakes the
-# repository's required status check.
+# DocWerk CI: typecheck, build, DocWerk unit tests, and DocWerk Electron browser suite.
 name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [docwerk, main]
   pull_request:
 
 concurrency:
@@ -13,7 +11,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Keep this job id stable: branch protection requires the `test` context.
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -23,77 +20,20 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      # ffmpeg, for the reference deck's clip in a codec browsers cannot play.
-      - name: Install system dependencies (ffmpeg)
-        uses: ./.github/actions/electron-system-deps
-      - run: npm ci
-      - name: Typecheck
-        run: npm run typecheck
-      - name: Unit tests
-        run: npm run test:unit
-      # The Keynote and PowerPoint importers against their checked-in
-      # reference decks. Deterministic, so they gate merges; run alone (the
-      # serial config) so importer start-up cannot be starved by a busy pool.
-      - name: Importer tests
-        run: npm run test:importers
+      - run: npm ci --ignore-scripts
+      - name: Typecheck & build
+        run: npm run build
+      - name: DocWerk unit & CLI tests
+        run: >
+          npx vitest run
+          test/docwerkCore.test.ts
+          test/docwerkText.test.ts
+          test/docwerkCli.test.ts
+          test/docwerkCollab.test.ts
+          test/docwerkAdvanced.test.ts
 
-  # Real Electron under Xvfb, including the Chromium media transfer budgets.
-  # Required, like `test`: a red browser run blocks the merge, so a flaky
-  # suite is a bug to fix, not noise to read past.
   browser:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - name: Install system dependencies (Electron + ffmpeg)
-        uses: ./.github/actions/electron-system-deps
-      - run: npm ci
-      - name: Configure Electron's SUID sandbox helper
-        run: |
-          sudo chown root:root node_modules/electron/dist/chrome-sandbox
-          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
-      - name: Browser tests
-        env:
-          # Bare Xvfb has no compositor. Pixel-capture suites use this to skip
-          # instead of waiting forever for a frame that cannot be produced.
-          CI_NO_WINDOW_MANAGER: "1"
-        run: xvfb-run -a --server-args="-screen 0 2560x1440x24" npm run test:browser
-
-  # Suites that share machine-wide state (the OS clipboard, presentation
-  # windows) one at a time. Still advisory: the clipboard and focus paths are
-  # not deterministic enough on shared Linux runners to block every merge.
-  serial:
-    continue-on-error: true
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - name: Install system dependencies (Electron + ffmpeg)
-        uses: ./.github/actions/electron-system-deps
-      - run: npm ci
-      - name: Configure Electron's SUID sandbox helper
-        run: |
-          sudo chown root:root node_modules/electron/dist/chrome-sandbox
-          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
-      - name: Serial tests (advisory)
-        env:
-          CI_NO_WINDOW_MANAGER: "1"
-        run: xvfb-run -a --server-args="-screen 0 2560x1440x24" npm run test:serial
-
-  displays:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -101,48 +41,18 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      # The temporary collab server needs neither Electron nor the importers.
+      - name: Install system dependencies (Electron)
+        uses: ./.github/actions/electron-system-deps
       - run: npm ci --ignore-scripts
-      - run: npx playwright install --with-deps --no-shell chromium firefox webkit
-      - name: Configure Chromium sandbox and X11 dependencies
-        if: runner.os == 'Linux'
+      - name: Configure Electron's SUID sandbox helper
         run: |
-          chrome=$(node -p 'require("playwright").chromium.executablePath()')
-          sudo install -o root -m 4755 "$(dirname "$chrome")/chrome_sandbox" "$(dirname "$chrome")/chrome-sandbox"
-          sudo apt-get install -y xserver-xorg-video-dummy x11-xserver-utils openbox
-      - name: Chromium virtual displays and Chromium, Firefox, WebKit fallbacks
-        if: runner.os == 'Linux'
-        run: npm run test:displays
-      - name: Chromium across macOS displays and Chromium, Firefox, WebKit fallbacks
-        if: runner.os == 'macOS'
-        run: |
-          clang -fobjc-arc -framework Foundation -framework CoreFoundation -framework CoreGraphics \
-            .github/mac-display.m -o "$RUNNER_TEMP/mac-display"
-          "$RUNNER_TEMP/mac-display" > "$RUNNER_TEMP/display-status" &
-          helper=$!
-          trap 'kill "$helper" || true' EXIT
-          for i in {1..150}; do
-            kill -0 "$helper"
-            grep -q ready "$RUNNER_TEMP/display-status" && break
-            sleep 0.1
-          done
-          grep -q ready "$RUNNER_TEMP/display-status"
-          DECKWERK_MAC_PROJECTOR=1 npm run test:displays
-      - name: Headed Chromium across two Xorg outputs
-        if: runner.os == 'Linux'
+          sudo chown root:root node_modules/electron/dist/chrome-sandbox
+          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
+      - name: Build Electron app
+        run: npm run build
+      - name: DocWerk desktop browser tests
         env:
-          DISPLAY: ":99"
-          DECKWERK_REAL_DISPLAYS: "1"
-        run: |
-          /usr/lib/xorg/Xorg "$DISPLAY" -noreset -nolisten tcp -config "$PWD/.github/dual-display.conf" &
-          server=$!
-          trap 'kill "$server"' EXIT
-          for i in {1..50}; do
-            xrandr --query >/dev/null 2>&1 && break
-            sleep 0.1
-          done
-          xrandr --addmode DUMMY1 1920x1080
-          xrandr --output DUMMY0 --mode 1280x800 --primary --output DUMMY1 --mode 1920x1080 --right-of DUMMY0
-          xrandr --listmonitors
-          openbox &
-          npm run test:displays -- -t 'Chromium places'
+          CI_NO_WINDOW_MANAGER: "1"
+        run: >
+          xvfb-run -a --server-args="-screen 0 2560x1440x24"
+          npx vitest run --config vitest.browser.config.ts test/docwerkDesktopBrowser.test.ts

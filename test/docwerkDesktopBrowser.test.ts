@@ -352,7 +352,7 @@ describe.skipIf(!electronBinary)('DocWerk desktop editor', () => {
     const longText = Array.from({ length: 90 }, (_, index) => `Sentence ${index + 1} explains the phase response in careful detail.`).join(' ');
     const external = await readDoc();
     const longBlock = external.blocks.find((b: any) => b.id === 'blk-pitch');
-    longBlock.html = longText;
+    longBlock.html = `${longText}<sup data-footnote="Test endnote in Flow mode"></sup>`;
     await saveDocFolder(docDir, parseDoc(external));
     await eventually(async () => page.evaluate<number>(`document.querySelectorAll('.block[data-block-id="blk-pitch"]').length`), 'long paragraph did not split across pages', (n: number) => n >= 2);
     const overflow = await page.evaluate<number>(`Math.max(0, ...[...document.querySelectorAll('.page-flow')].map((flow) => flow.scrollHeight - flow.clientHeight))`);
@@ -369,13 +369,6 @@ describe.skipIf(!electronBinary)('DocWerk desktop editor', () => {
     await eventually(async () => (await readDoc()).blocks.find((b: any) => b.id === 'blk-pitch')?.html, 'continuation edit not saved', (html: string) => html.includes('TAIL-EDIT') && html.includes('Sentence 1 '));
 
     // 7. Toggle off pages (Flow mode) -> persisted in doc.json, omits .doc-sheet, shows endnotes, and can be toggled back on.
-    const footnotesDoc = await readDoc();
-    const fnPitch = footnotesDoc.blocks.find((b: any) => b.id === 'blk-pitch');
-    if (fnPitch && !String(fnPitch.html).includes('data-footnote')) {
-      fnPitch.html = `${fnPitch.html}<sup data-footnote="Test endnote in Flow mode"></sup>`;
-      await saveDocFolder(docDir, parseDoc(footnotesDoc));
-      await eventually(async () => page.evaluate<number>(`document.querySelectorAll('sup[data-footnote]').length`), 'injected footnote did not reload', (n: number) => n >= 1);
-    }
     await page.evaluate(`document.querySelector('.view-toggle-button[data-view-mode="flow"]').click()`);
     await eventually(async () => (await readDoc()).page?.paginated, 'paginated=false not saved', (v: boolean) => v === false);
     expect(await page.evaluate<number>(`document.querySelectorAll('#doc-page .doc-sheet').length`)).toBe(0);

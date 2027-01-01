@@ -352,7 +352,7 @@ describe.skipIf(!electronBinary)('DocWerk desktop editor', () => {
     const longText = Array.from({ length: 90 }, (_, index) => `Sentence ${index + 1} explains the phase response in careful detail.`).join(' ');
     const external = await readDoc();
     const longBlock = external.blocks.find((b: any) => b.id === 'blk-pitch');
-    longBlock.html = `<sup data-footnote="Test endnote in Flow mode"></sup>${longText}`;
+    longBlock.html = `<sup data-footnote="Test endnote in Flow mode">[1]</sup> ${longText}`;
     await saveDocFolder(docDir, parseDoc(external));
     await eventually(async () => page.evaluate<number>(`document.querySelectorAll('.block[data-block-id="blk-pitch"]').length`), 'long paragraph did not split across pages', (n: number) => n >= 2);
     const overflow = await page.evaluate<number>(`Math.max(0, ...[...document.querySelectorAll('.page-flow')].map((flow) => flow.scrollHeight - flow.clientHeight))`);

@@ -44,6 +44,8 @@ jobs:
       - name: Install system dependencies (Electron)
         uses: ./.github/actions/electron-system-deps
       - run: npm ci --ignore-scripts
+      - name: Download Electron binary
+        run: node node_modules/electron/install.js
       - name: Configure Electron's SUID sandbox helper
         run: |
           sudo chown root:root node_modules/electron/dist/chrome-sandbox

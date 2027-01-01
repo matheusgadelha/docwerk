@@ -13,9 +13,11 @@ import {
   type CalloutBlock,
 } from '@shared/doc.js';
 import { bibliographyEntries } from '@shared/docCitations.js';
+import { groupBlockRuns } from '@shared/docLayout.js';
 import { numberDoc, type HeadingEntry } from '@shared/docRefs.js';
 import {
   renderBlock,
+  renderBlockRow,
   applyReferences,
   applyCommentHighlights,
   type FragmentSpec,
@@ -350,7 +352,22 @@ function buildPages(
     return false;
   };
 
-  for (const block of doc.blocks) {
+  for (const run of groupBlockRuns(doc.blocks)) {
+    if (run.kind === 'row') {
+      let placed = false;
+      while (!placed) {
+        const available = flowRemaining(page);
+        if (available <= 4 && pageHasContent(page)) {
+          pushPage();
+          continue;
+        }
+        const rowEl = renderBlockRow(run.groupId, run.blocks, ctx, numbering, renderOptions());
+        if (placeAtomic(run.blocks[0]!, rowEl)) placed = true;
+        else pushPage();
+      }
+      continue;
+    }
+    const block = run.block;
     let done = false;
     while (!done) {
       const available = flowRemaining(page);

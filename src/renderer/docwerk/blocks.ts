@@ -16,6 +16,11 @@ import {
   type TocBlock,
   type BibliographyBlock,
 } from '@shared/doc.js';
+import {
+  dropBlockRelative,
+  groupBlockRuns,
+  type BlockDropPosition,
+} from '@shared/docLayout.js';
 import { numberDoc, referenceLabel, type HeadingEntry } from '@shared/docRefs.js';
 import { bibliographyEntries, citationEntryText, citationLabel } from '@shared/docCitations.js';
 import { COMMENT_ICON, PLUS_ICON } from '../editor/icons.js';
@@ -59,6 +64,141 @@ export interface BlockRenderOptions {
   pageNumbers?: Map<string, number>;
 }
 
+const DRAG_HANDLE_ICON = '<svg class="ui-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="currentColor"><circle cx="5.5" cy="4" r="1.2"/><circle cx="10.5" cy="4" r="1.2"/><circle cx="5.5" cy="8" r="1.2"/><circle cx="10.5" cy="8" r="1.2"/><circle cx="5.5" cy="12" r="1.2"/><circle cx="10.5" cy="12" r="1.2"/></svg>';
+
+let activeDrag: {
+  sourceId: string;
+  targetId: string | null;
+  position: BlockDropPosition | null;
+  indicator: HTMLElement | null;
+  ghost: HTMLElement | null;
+} | null = null;
+
+function clearDragOverlay(): void {
+  activeDrag?.indicator?.remove();
+  activeDrag?.ghost?.remove();
+  document.body.classList.remove('block-dragging');
+  document.querySelectorAll('.block.is-dragging').forEach((el) => el.classList.remove('is-dragging'));
+  activeDrag = null;
+}
+
+function beginBlockDrag(block: DocBlock, ctx: DocViewContext, startEvent: PointerEvent, sourceWrapper: HTMLElement): void {
+  startEvent.preventDefault();
+  startEvent.stopPropagation();
+  clearDragOverlay();
+
+  const indicator = document.createElement('div');
+  indicator.className = 'block-drop-indicator';
+  indicator.hidden = true;
+  document.body.append(indicator);
+
+  const ghost = document.createElement('div');
+  ghost.className = 'block-drag-ghost';
+  ghost.textContent = block.type === 'figure' ? 'Figure' : block.type === 'table' ? 'Table' : block.type.charAt(0).toUpperCase() + block.type.slice(1);
+  ghost.style.left = `${startEvent.clientX + 12}px`;
+  ghost.style.top = `${startEvent.clientY + 12}px`;
+  document.body.append(ghost);
+
+  document.body.classList.add('block-dragging');
+  sourceWrapper.classList.add('is-dragging');
+
+  activeDrag = { sourceId: block.id, targetId: null, position: null, indicator, ghost };
+
+  const computeDropTarget = (clientX: number, clientY: number): { target: HTMLElement; targetId: string; position: BlockDropPosition } | null => {
+    const elements = document.elementsFromPoint(clientX, clientY);
+    let candidate: HTMLElement | null = null;
+    for (const el of elements) {
+      const blk = (el as HTMLElement).closest?.<HTMLElement>('.block[data-block-id]');
+      if (blk && blk.dataset.blockId && blk.dataset.blockId !== block.id) {
+        candidate = blk;
+        break;
+      }
+    }
+    if (!candidate) {
+      // Fallback: nearest block vertically within the document page.
+      let bestDist = 48;
+      for (const blk of document.querySelectorAll<HTMLElement>('#doc-page .block[data-block-id]')) {
+        if (blk.dataset.blockId === block.id) continue;
+        const r = blk.getBoundingClientRect();
+        if (clientX < r.left - 60 || clientX > r.right + 60) continue;
+        const dy = clientY < r.top ? r.top - clientY : clientY > r.bottom ? clientY - r.bottom : 0;
+        if (dy < bestDist) {
+          bestDist = dy;
+          candidate = blk;
+        }
+      }
+    }
+    if (!candidate || !candidate.dataset.blockId) return null;
+    const rect = candidate.getBoundingClientRect();
+    const relX = (clientX - rect.left) / Math.max(1, rect.width);
+    const relY = (clientY - rect.top) / Math.max(1, rect.height);
+    const sideZone = Math.min(0.28, 120 / Math.max(1, rect.width));
+    let position: BlockDropPosition;
+    if (relX <= sideZone) position = 'left';
+    else if (relX >= 1 - sideZone) position = 'right';
+    else position = relY < 0.5 ? 'before' : 'after';
+    return { target: candidate, targetId: candidate.dataset.blockId, position };
+  };
+
+  const onMove = (event: PointerEvent): void => {
+    if (!activeDrag) return;
+    ghost.style.left = `${event.clientX + 12}px`;
+    ghost.style.top = `${event.clientY + 12}px`;
+    const hit = computeDropTarget(event.clientX, event.clientY);
+    if (!hit) {
+      activeDrag.targetId = null;
+      activeDrag.position = null;
+      indicator.hidden = true;
+      return;
+    }
+    activeDrag.targetId = hit.targetId;
+    activeDrag.position = hit.position;
+    const rect = hit.target.getBoundingClientRect();
+    indicator.hidden = false;
+    if (hit.position === 'left' || hit.position === 'right') {
+      indicator.className = 'block-drop-indicator vertical';
+      indicator.style.left = `${Math.round(hit.position === 'left' ? rect.left - 4 : rect.right + 1)}px`;
+      indicator.style.top = `${Math.round(rect.top)}px`;
+      indicator.style.width = '4px';
+      indicator.style.height = `${Math.max(24, Math.round(rect.height))}px`;
+    } else {
+      const rowEl = hit.target.closest<HTMLElement>('.doc-row');
+      const box = rowEl ? rowEl.getBoundingClientRect() : rect;
+      indicator.className = 'block-drop-indicator horizontal';
+      indicator.style.left = `${Math.round(box.left)}px`;
+      indicator.style.top = `${Math.round(hit.position === 'before' ? box.top - 3 : box.bottom + 1)}px`;
+      indicator.style.width = `${Math.max(40, Math.round(box.width))}px`;
+      indicator.style.height = '4px';
+    }
+  };
+
+  const onUp = (): void => {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('keydown', onKey);
+    const result = activeDrag ? { sourceId: activeDrag.sourceId, targetId: activeDrag.targetId, position: activeDrag.position } : null;
+    clearDragOverlay();
+    if (result && result.targetId && result.position) {
+      ctx.transact((doc) => {
+        dropBlockRelative(doc, result.sourceId, result.targetId!, result.position!);
+      });
+      ctx.selectBlock(result.sourceId);
+    }
+  };
+
+  const onKey = (event: KeyboardEvent): void => {
+    if (event.key !== 'Escape') return;
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    window.removeEventListener('keydown', onKey);
+    clearDragOverlay();
+  };
+
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+  window.addEventListener('keydown', onKey);
+}
+
 function escapeAttr(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 }
@@ -74,6 +214,16 @@ function wrapperFor(block: DocBlock, ctx: DocViewContext, fragment?: FragmentSpe
   if (fragmentIndex === 0) {
     const gutter = document.createElement('div');
     gutter.className = 'block-gutter';
+    const dragHandle = document.createElement('button');
+    dragHandle.type = 'button';
+    dragHandle.className = 'block-gutter-button block-drag-handle';
+    dragHandle.title = 'Drag to move or drop beside another block for columns';
+    dragHandle.setAttribute('aria-label', 'Drag block');
+    dragHandle.innerHTML = DRAG_HANDLE_ICON;
+    dragHandle.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0) return;
+      beginBlockDrag(block, ctx, event, wrapper);
+    });
     const add = document.createElement('button');
     add.type = 'button';
     add.className = 'block-gutter-button';
@@ -97,7 +247,7 @@ function wrapperFor(block: DocBlock, ctx: DocViewContext, fragment?: FragmentSpe
       ctx.openComments(block.id, commentButton.getBoundingClientRect());
     });
     if (block.comments?.length) gutter.classList.add('has-comments');
-    gutter.append(add, commentButton);
+    gutter.append(dragHandle, add, commentButton);
     wrapper.append(gutter);
   }
   wrapper.addEventListener('mousedown', () => ctx.selectBlock(block.id));
@@ -726,9 +876,33 @@ function renderMath(block: MathBlock, ctx: DocViewContext): HTMLElement {
   return box;
 }
 
+function figureScalePercent(block: FigureBlock): number {
+  if (typeof block.scale === 'number' && Number.isFinite(block.scale)) {
+    return Math.round(Math.max(25, Math.min(140, block.scale)));
+  }
+  return block.width === 'wide' ? 115 : 100;
+}
+
+function applyFigureScaleStyle(figure: HTMLElement, scale: number): void {
+  if (scale <= 100) {
+    figure.style.width = scale === 100 ? '' : `${scale}%`;
+    figure.style.marginLeft = scale === 100 ? '' : 'auto';
+    figure.style.marginRight = scale === 100 ? '' : 'auto';
+  } else {
+    // Expand symmetrically into the page margins.
+    const extraPct = (scale - 100) / 2;
+    figure.style.width = `${scale}%`;
+    figure.style.marginLeft = `-${extraPct}%`;
+    figure.style.marginRight = `-${extraPct}%`;
+  }
+}
+
 function renderFigureBlock(block: FigureBlock, ctx: DocViewContext, numbering: ReturnType<typeof numberDoc>): HTMLElement {
   const figure = document.createElement('figure');
-  figure.className = `figure-block figure-width-${block.width}`;
+  const inRow = Boolean(block.rowGroup);
+  const scale = inRow ? 100 : figureScalePercent(block);
+  figure.className = `figure-block figure-width-${scale > 100 ? 'wide' : 'column'}`;
+  applyFigureScaleStyle(figure, scale);
   figure.append(renderFigure(block, ctx));
   const caption = document.createElement('figcaption');
   caption.className = 'figure-caption';
@@ -892,6 +1066,85 @@ export function renderBlock(block: DocBlock, ctx: DocViewContext, numbering: Ret
   return wrapper;
 }
 
+/** Render a side-by-side multi-column row with draggable column splitters. */
+export function renderBlockRow(
+  groupId: string,
+  blocks: DocBlock[],
+  ctx: DocViewContext,
+  numbering: ReturnType<typeof numberDoc>,
+  options: BlockRenderOptions = {},
+): HTMLElement {
+  const row = document.createElement('div');
+  row.className = 'doc-row';
+  row.dataset.rowGroup = groupId;
+  const weights = blocks.map((b) => (typeof b.colWeight === 'number' && Number.isFinite(b.colWeight) ? b.colWeight : 1));
+  const cols: HTMLElement[] = [];
+
+  blocks.forEach((block, index) => {
+    const col = document.createElement('div');
+    col.className = 'doc-row-col';
+    col.style.flex = `${weights[index]} 1 0%`;
+    col.append(renderBlock(block, ctx, numbering, options));
+    cols.push(col);
+    row.append(col);
+
+    if (index < blocks.length - 1) {
+      const divider = document.createElement('div');
+      divider.className = 'doc-row-divider';
+      divider.title = 'Drag to resize columns';
+      divider.setAttribute('aria-label', 'Resize columns');
+      divider.addEventListener('pointerdown', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const leftBlock = blocks[index]!;
+        const rightBlock = blocks[index + 1]!;
+        const leftCol = cols[index]!;
+        const rightCol = cols[index + 1]!;
+        const startX = event.clientX;
+        const leftWidth = leftCol.getBoundingClientRect().width;
+        const rightWidth = rightCol.getBoundingClientRect().width;
+        const pairWidth = Math.max(1, leftWidth + rightWidth);
+        const startLeftW = weights[index]!;
+        const startRightW = weights[index + 1]!;
+        const pairWeight = startLeftW + startRightW;
+        let nextLeftW = startLeftW;
+        let nextRightW = startRightW;
+        row.classList.add('resizing-cols');
+
+        const onMove = (moveEvent: PointerEvent) => {
+          const dx = moveEvent.clientX - startX;
+          const frac = Math.max(0.2, Math.min(0.8, (leftWidth + dx) / pairWidth));
+          // Gentle snap to 50/50 within 2%.
+          const snapped = Math.abs(frac - 0.5) <= 0.02 ? 0.5 : frac;
+          nextLeftW = Math.round(pairWeight * snapped * 100) / 100;
+          nextRightW = Math.round((pairWeight - nextLeftW) * 100) / 100;
+          leftCol.style.flex = `${nextLeftW} 1 0%`;
+          rightCol.style.flex = `${nextRightW} 1 0%`;
+        };
+        const onUp = () => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          row.classList.remove('resizing-cols');
+          if (nextLeftW !== startLeftW || nextRightW !== startRightW) {
+            weights[index] = nextLeftW;
+            weights[index + 1] = nextRightW;
+            ctx.transact((doc) => {
+              const lb = doc.blocks.find((b) => b.id === leftBlock.id);
+              const rb = doc.blocks.find((b) => b.id === rightBlock.id);
+              if (lb) lb.colWeight = nextLeftW;
+              if (rb) rb.colWeight = nextRightW;
+            });
+          }
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+      });
+      row.append(divider);
+    }
+  });
+  return row;
+}
+
 /**
  * Render all blocks into the document page as a single flowing page (Flow
  * view, and the building block for the paginator).
@@ -899,8 +1152,32 @@ export function renderBlock(block: DocBlock, ctx: DocViewContext, numbering: Ret
 export function renderDocumentBlocks(container: HTMLElement, ctx: DocViewContext): void {
   container.replaceChildren();
   const numbering = numberDoc(ctx.doc);
-  for (const block of ctx.doc.blocks) {
-    container.append(renderBlock(block, ctx, numbering));
+  for (const run of groupBlockRuns(ctx.doc.blocks)) {
+    if (run.kind === 'row') {
+      container.append(renderBlockRow(run.groupId, run.blocks, ctx, numbering));
+    } else {
+      container.append(renderBlock(run.block, ctx, numbering));
+    }
+  }
+  const refs = [...container.querySelectorAll<HTMLElement>('sup[data-footnote]')];
+  if (refs.length > 0) {
+    const endnotes = document.createElement('section');
+    endnotes.className = 'doc-endnotes';
+    refs.forEach((ref, index) => {
+      const row = document.createElement('div');
+      row.className = 'page-footnote';
+      const num = document.createElement('span');
+      num.className = 'page-footnote-number';
+      num.textContent = `[${index + 1}]`;
+      const body = document.createElement('span');
+      body.className = 'page-footnote-text';
+      body.textContent = ref.dataset.footnote ?? '';
+      row.append(num, body);
+      row.title = 'Jump to reference';
+      row.addEventListener('click', () => ref.scrollIntoView({ block: 'center', behavior: 'smooth' }));
+      endnotes.append(row);
+    });
+    container.append(endnotes);
   }
 }
 

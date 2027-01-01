@@ -30,6 +30,8 @@ export const PageSizeSchema = z.union([
 ]);
 
 export const PageSettingsSchema = z.object({
+  /** Whether the document is paginated into discrete pages or a single continuous document. */
+  paginated: z.boolean().default(true),
   /** Page width in CSS pixels at 96 dpi (letter = 816, a4 = 794). */
   size: PageSizeSchema.default('letter'),
   /** Page margins in CSS pixels. */
@@ -44,6 +46,10 @@ export const PageSettingsSchema = z.object({
 const BlockBase = z.object({
   id: z.string().min(1),
   comments: z.array(CommentSchema).optional(),
+  /** Shared id for consecutive blocks rendered side-by-side in a multi-column row. */
+  rowGroup: z.string().min(1).optional(),
+  /** Relative column width weight inside a `rowGroup` (default 1). */
+  colWeight: z.number().min(0.15).max(5).optional(),
 });
 
 export const HeadingBlockSchema = BlockBase.extend({
@@ -107,6 +113,8 @@ export const FigureBlockSchema = BlockBase.extend({
   label: z.string().optional(),
   caption: z.string().default(''),
   width: z.enum(['column', 'wide']).default('column'),
+  /** Display width as a percentage of the text column (30–100, or >100 when wide). */
+  scale: z.number().min(25).max(140).optional(),
   canvas: FigureCanvasSchema.default({ w: 1200, h: 600, elements: [] }),
 });
 

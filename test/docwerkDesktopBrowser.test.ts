@@ -104,12 +104,13 @@ describe.skipIf(!electronBinary)('DocWerk desktop editor', () => {
     // 4. figure edit: enter edit mode, add a rectangle, exit
     await page.evaluate(`document.querySelector('[data-block-id="blk-fig-pipeline"] .figure-edit-button').click()`);
     await eventually(async () => page.evaluate<boolean>(`Boolean(document.querySelector('[data-block-id="blk-fig-pipeline"] .figure-view.editing'))`), 'figure edit mode did not open');
-    await page.evaluate(`document.querySelector('[data-block-id="blk-fig-pipeline"] .fig-toolbar button[title="Add rectangle"]').click()`);
+    expect(await page.evaluate<boolean>(`Boolean(document.getElementById('fig-focus-backdrop'))`)).toBe(true);
+    await page.evaluate(`document.querySelector('[data-block-id="blk-fig-pipeline"] .fig-toolbar .fig-shape-trigger').click()`);
     await eventually(async () => {
       const block = (await readDoc()).blocks.find((b: any) => b.id === 'blk-fig-pipeline');
       return block?.canvas?.elements?.length ?? 0;
     }, 'added figure element not saved', (n: number) => n === 12);
-    await page.evaluate(`document.querySelector('[data-block-id="blk-fig-pipeline"] .fig-toolbar button[title="Done editing figure"]').click()`);
+    await page.evaluate(`document.querySelector('[data-block-id="blk-fig-pipeline"] .fig-accept-button[title="Done editing figure"]').click()`);
     await eventually(async () => page.evaluate<boolean>(`!document.querySelector('[data-block-id="blk-fig-pipeline"] .figure-view.editing')`), 'figure edit mode did not close');
 
     // 5. comment -> Send to agent while disconnected opens the panel and keeps draft
@@ -226,19 +227,26 @@ describe.skipIf(!electronBinary)('DocWerk desktop editor', () => {
     await eventually(async () => page.evaluate<string>(`document.querySelector('[data-block-id="blk-pitch"] mark.comment-highlight')?.textContent || ''`), 'comment highlight not rendered', (t: string) => t === 'cartoonish');
     await page.evaluate(`document.querySelector('.comments-close').click()`);
 
-    // 4. Figure tools: shape presets and smart connector drag between shapes.
+    // 4. Figure tools: shape menu presets via tiny arrow trigger and smart connector drag between shapes.
     const beforeElements = (await readDoc()).blocks.find((b: any) => b.id === 'blk-fig-pipeline').canvas.elements.length;
     await page.evaluate(`document.querySelector('[data-block-id="blk-fig-pipeline"] .figure-edit-button').click()`);
     await eventually(async () => page.evaluate<boolean>(`Boolean(document.querySelector('[data-block-id="blk-fig-pipeline"] .figure-view.editing'))`), 'figure edit mode did not open');
     const toolTitles = await page.evaluate<string>(`JSON.stringify([...document.querySelectorAll('[data-block-id="blk-fig-pipeline"] .fig-toolbar button')].map((b) => b.title))`);
-    expect(toolTitles).toContain('Add diamond');
-    expect(toolTitles).toContain('Add star');
     expect(toolTitles).toContain('Add code block');
-    await page.evaluate(`document.querySelector('[data-block-id="blk-fig-pipeline"] .fig-toolbar button[title="Add diamond"]').click()`);
+    expect(toolTitles).toContain('Choose shape');
+    expect(await page.evaluate<number>(`document.querySelectorAll('[data-block-id="blk-fig-pipeline"] .fig-toolbar button').length`)).toBe(6);
+    await page.evaluate(`document.querySelector('[data-block-id="blk-fig-pipeline"] .fig-toolbar .fig-shape-menu-trigger').click()`);
+    await eventually(async () => page.evaluate<boolean>(`Boolean(document.querySelector('[data-block-id="blk-fig-pipeline"] .fig-shape-menu'))`), 'shape menu did not open on arrow click');
+    const shapeMenuTitles = await page.evaluate<string>(`JSON.stringify([...document.querySelectorAll('[data-block-id="blk-fig-pipeline"] .fig-shape-menu button')].map((b) => b.title))`);
+    expect(shapeMenuTitles).toContain('Add diamond');
+    expect(shapeMenuTitles).toContain('Add star');
+    await page.evaluate(`document.querySelector('[data-block-id="blk-fig-pipeline"] .fig-shape-menu button[title="Add diamond"]').click()`);
     await eventually(async () => {
       const block = (await readDoc()).blocks.find((b: any) => b.id === 'blk-fig-pipeline');
       return block.canvas.elements.length;
     }, 'diamond not added', (n: number) => n === beforeElements + 1);
+    expect(await page.evaluate<boolean>(`!document.querySelector('[data-block-id="blk-fig-pipeline"] .fig-shape-menu')`)).toBe(true);
+    expect(await page.evaluate<string>(`document.querySelector('[data-block-id="blk-fig-pipeline"] .fig-toolbar .fig-shape-trigger')?.title ?? ''`)).toContain('Add diamond');
     expect(await page.evaluate<number>(`document.querySelectorAll('[data-block-id="blk-fig-pipeline"] .fig-port').length`)).toBe(4);
     // Select fig-box-1 and drag a connector from its right port onto fig-box-2.
     await page.evaluate(`(() => {
@@ -270,8 +278,44 @@ describe.skipIf(!electronBinary)('DocWerk desktop editor', () => {
     const connectors = (await readDoc()).blocks.find((b: any) => b.id === 'blk-fig-pipeline').canvas.elements.filter((e: any) => e.connectorFrom === 'fig-box-1' && e.connectorTo === 'fig-box-2');
     expect(connectors.length).toBeGreaterThanOrEqual(2);
     expect(connector).toBeTruthy();
-    await page.evaluate(`document.querySelector('[data-block-id="blk-fig-pipeline"] .fig-toolbar button[title="Done editing figure"]').click()`);
+    await page.evaluate(`document.querySelector('[data-block-id="blk-fig-pipeline"] .fig-accept-button[title="Done editing figure"]').click()`);
     await eventually(async () => page.evaluate<boolean>(`!document.querySelector('[data-block-id="blk-fig-pipeline"] .figure-view.editing')`), 'figure edit mode did not close');
+
+    // Resize figure relative to text column via inspector preset and via edge handle drag.
+    await page.evaluate(`document.querySelector('#inspector .insp-size-preset[data-scale="75"]').click()`);
+    await eventually(async () => {
+      const block = (await readDoc()).blocks.find((b: any) => b.id === 'blk-fig-pipeline');
+      return block?.scale;
+    }, 'figure scale preset not saved', (s: number) => s === 75);
+    expect(await page.evaluate<string>(`document.querySelector('[data-block-id="blk-fig-pipeline"] .figure-block')?.style.width ?? ''`)).toBe('75%');
+    await page.evaluate(`(() => {
+      const handle = document.querySelector('[data-block-id="blk-fig-pipeline"] .figure-resize-right');
+      const r = handle.getBoundingClientRect();
+      handle.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, clientX: r.left + 2, clientY: r.top + 10, pointerId: 9 }));
+      window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: r.left - 80, clientY: r.top + 10, pointerId: 9 }));
+      window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: r.left - 80, clientY: r.top + 10, pointerId: 9 }));
+      return true;
+    })()`);
+    await eventually(async () => {
+      const block = (await readDoc()).blocks.find((b: any) => b.id === 'blk-fig-pipeline');
+      return block?.scale ?? 100;
+    }, 'figure drag resize not saved', (s: number) => s < 75 && s >= 25);
+
+    // Drag-to-side columns: drag a block beside blk-fig-pipeline to form a 2-column row, then unstack.
+    await page.evaluate(`(() => {
+      const sourceHandle = document.querySelector('[data-block-id="blk-callout"] .block-drag-handle');
+      const target = document.querySelector('[data-block-id="blk-fig-pipeline"]');
+      const sr = sourceHandle.getBoundingClientRect();
+      const tr = target.getBoundingClientRect();
+      sourceHandle.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: sr.left + 8, clientY: sr.top + 8, pointerId: 11 }));
+      window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: tr.right - 12, clientY: tr.top + tr.height / 2, pointerId: 11 }));
+      window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: tr.right - 12, clientY: tr.top + tr.height / 2, pointerId: 11 }));
+      return true;
+    })()`);
+    await eventually(async () => page.evaluate<number>(`document.querySelectorAll('.doc-row .doc-row-col').length`), 'drag-to-side did not create 2-column row', (n: number) => n === 2);
+    // Move the block back out of columns via inspector button
+    await page.evaluate(`document.querySelector('#inspector .insp-unstack-button').click()`);
+    await eventually(async () => page.evaluate<number>(`document.querySelectorAll('.doc-row').length`), 'unstack did not collapse row', (n: number) => n === 0);
 
     // 5. Citations: insert existing reference, then add and cite a new one.
     await page.evaluate(`(() => {
@@ -320,6 +364,15 @@ describe.skipIf(!electronBinary)('DocWerk desktop editor', () => {
     })()`);
     await page.call('Input.insertText', { text: ' TAIL-EDIT' });
     await eventually(async () => (await readDoc()).blocks.find((b: any) => b.id === 'blk-pitch')?.html, 'continuation edit not saved', (html: string) => html.includes('TAIL-EDIT') && html.includes('Sentence 1 '));
+
+    // 7. Toggle off pages (Flow mode) -> persisted in doc.json, omits .doc-sheet, shows endnotes, and can be toggled back on.
+    await page.evaluate(`document.querySelector('.view-toggle-button[data-view-mode="flow"]').click()`);
+    await eventually(async () => (await readDoc()).page?.paginated, 'paginated=false not saved', (v: boolean) => v === false);
+    expect(await page.evaluate<number>(`document.querySelectorAll('#doc-page .doc-sheet').length`)).toBe(0);
+    expect(await page.evaluate<number>(`document.querySelectorAll('#doc-page .doc-endnotes .page-footnote').length`)).toBe(1);
+    await page.evaluate(`document.querySelector('.view-toggle-button[data-view-mode="pages"]').click()`);
+    await eventually(async () => (await readDoc()).page?.paginated, 'paginated=true not saved', (v: boolean) => v === true);
+    expect(await page.evaluate<number>(`document.querySelectorAll('#doc-page .doc-sheet').length`)).toBeGreaterThanOrEqual(2);
   }, 120_000);
 
   it('hosts a collaboration session and syncs edits with a remote peer both ways', async () => {

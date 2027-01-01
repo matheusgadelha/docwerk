@@ -50,7 +50,7 @@ export function blockToHtml(block: DocBlock, authoring = true): string {
     }
     case 'figure': {
       const json = JSON.stringify(block.canvas).replace(/</g, '\\u003c');
-      return `<figure${attr('data-label', block.label)}${attr('data-width', block.width)}${attr('data-caption', block.caption)}${id}>\n  <script type="application/json" data-figure-json>${json}</script>\n  <figcaption>${esc(block.caption)}</figcaption>\n</figure>`;
+      return `<figure${attr('data-label', block.label)}${attr('data-width', block.width)}${attr('data-scale', block.scale !== undefined ? String(block.scale) : undefined)}${attr('data-caption', block.caption)}${id}>\n  <script type="application/json" data-figure-json>${json}</script>\n  <figcaption>${esc(block.caption)}</figcaption>\n</figure>`;
     }
     case 'toc':
       return `<nav data-toc${attr('data-title', block.title)}${id}></nav>`;
@@ -122,6 +122,9 @@ function parseFigure(el: Element): DocBlock {
   const caption = el.getAttribute('data-caption') ?? (figcaption ? plainText(figcaption) : '');
   const label = el.getAttribute('data-label') ?? undefined;
   const width = el.getAttribute('data-width') === 'wide' ? 'wide' : 'column';
+  const rawScale = el.getAttribute('data-scale');
+  const parsedScale = rawScale !== null && rawScale !== '' ? Number(rawScale) : NaN;
+  const scale = Number.isFinite(parsedScale) ? Math.max(25, Math.min(140, parsedScale)) : undefined;
   let canvas: FigureCanvas;
   if (script?.textContent) {
     canvas = JSON.parse(script.textContent) as FigureCanvas;
@@ -147,6 +150,7 @@ function parseFigure(el: Element): DocBlock {
     label,
     caption,
     width,
+    ...(scale !== undefined ? { scale } : {}),
     canvas,
   });
 }

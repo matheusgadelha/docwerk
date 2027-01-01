@@ -383,7 +383,7 @@ export function renderFigure(block: FigureBlock, ctx: DocViewContext): HTMLEleme
 
   stage.addEventListener('pointerdown', (event) => {
     if (!editing) return;
-    if ((event.target as HTMLElement).closest('.fig-toolbar, .fig-props')) return;
+    if ((event.target as HTMLElement).closest('.fig-toolbar, .fig-shape-menu, .fig-props, .fig-edit-footer, .fig-focus-backdrop')) return;
     if ((event.target as HTMLElement).closest('[contenteditable="true"]')) return;
     const port = (event.target as HTMLElement).closest<HTMLElement>('.fig-port');
     if (port) {
@@ -681,31 +681,190 @@ export function renderFigure(block: FigureBlock, ctx: DocViewContext): HTMLEleme
       const box = addAtCenter(360, 140);
       addElement({ type: 'code', ...box, w: 360, h: 140, code: '// code', language: 'plaintext', style: { background: '#111827', borderRadius: '10px', padding: '10px' } });
     };
-    for (const preset of Object.values(FIGURE_SHAPES)) {
-      toolbar.append(addButton(
-        SHAPE_TOOL_ICONS[preset.kind],
-        `Add ${preset.label.toLowerCase()}`,
-        () => addShape(preset.kind),
-      ));
-    }
+    let activeShapeKind: FigureShapeKind = 'rect';
+    let shapeMenu: HTMLDivElement | null = null;
+
+    const closeShapeMenu = (): void => {
+      shapeMenu?.remove();
+      shapeMenu = null;
+      shapeMenuButton.setAttribute('aria-expanded', 'false');
+      shapeMenuButton.classList.remove('open');
+    };
+
+    const shapeSplit = document.createElement('div');
+    shapeSplit.className = 'fig-shape-split';
+
+    const shapeButton = document.createElement('button');
+    shapeButton.type = 'button';
+    shapeButton.className = 'ui-icon-button fig-tool fig-shape-trigger';
+
+    const shapeMenuButton = document.createElement('button');
+    shapeMenuButton.type = 'button';
+    shapeMenuButton.className = 'ui-icon-button fig-tool fig-shape-menu-trigger';
+    shapeMenuButton.title = 'Choose shape';
+    shapeMenuButton.setAttribute('aria-label', 'Choose shape');
+    shapeMenuButton.setAttribute('aria-haspopup', 'menu');
+    shapeMenuButton.setAttribute('aria-expanded', 'false');
+    shapeMenuButton.innerHTML = '<svg class="ui-icon fig-shape-caret" viewBox="0 0 10 10" width="9" height="9" aria-hidden="true" fill="currentColor"><path d="M2 3.2h6L5 7.2Z"/></svg>';
+
+    const syncShapeTrigger = (): void => {
+      const preset = FIGURE_SHAPES[activeShapeKind];
+      const tip = `Add ${preset.label.toLowerCase()}`;
+      shapeButton.title = tip;
+      shapeButton.setAttribute('aria-label', tip);
+      shapeButton.innerHTML = SHAPE_TOOL_ICONS[activeShapeKind];
+    };
+    syncShapeTrigger();
+
+    const openShapeMenu = (): void => {
+      if (shapeMenu) {
+        closeShapeMenu();
+        return;
+      }
+      const menu = document.createElement('div');
+      menu.className = 'fig-shape-menu';
+      menu.setAttribute('role', 'menu');
+      menu.addEventListener('pointerdown', (event) => event.stopPropagation());
+      for (const preset of Object.values(FIGURE_SHAPES)) {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = `fig-shape-option${preset.kind === activeShapeKind ? ' active' : ''}`;
+        item.setAttribute('role', 'menuitem');
+        item.title = `Add ${preset.label.toLowerCase()}`;
+        item.innerHTML = `${SHAPE_TOOL_ICONS[preset.kind]}<span>${preset.label}</span>`;
+        item.addEventListener('click', (event) => {
+          event.stopPropagation();
+          activeShapeKind = preset.kind;
+          syncShapeTrigger();
+          closeShapeMenu();
+          addShape(preset.kind);
+        });
+        menu.append(item);
+      }
+      view.append(menu);
+      const triggerRect = shapeSplit.getBoundingClientRect();
+      const menuWidth = menu.offsetWidth || 220;
+      const menuHeight = menu.offsetHeight || 220;
+      const left = Math.min(Math.max(8, triggerRect.left), window.innerWidth - menuWidth - 8);
+      const belowTop = triggerRect.bottom + 6;
+      const top = belowTop + menuHeight <= window.innerHeight - 8
+        ? belowTop
+        : Math.max(8, triggerRect.top - menuHeight - 6);
+      menu.style.left = `${Math.round(left)}px`;
+      menu.style.top = `${Math.round(top)}px`;
+      shapeMenu = menu;
+      shapeMenuButton.setAttribute('aria-expanded', 'true');
+      shapeMenuButton.classList.add('open');
+    };
+
+    shapeButton.addEventListener('click', (event) => {
+      event.stopPropagation();
+      closeShapeMenu();
+      addShape(activeShapeKind);
+    });
+    shapeButton.addEventListener('contextmenu', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      openShapeMenu();
+    });
+    shapeMenuButton.addEventListener('click', (event) => {
+      event.stopPropagation();
+      openShapeMenu();
+    });
+
+    shapeSplit.append(shapeButton, shapeMenuButton);
+
     toolbar.append(
+      shapeSplit,
       addButton(TEXT_TOOL_ICON, 'Add text', addText),
       addButton(IMAGE_TOOL_ICON, 'Add image', () => void addImage()),
       addButton(CODE_TOOL_ICON, 'Add code block', addCode),
       addButton(TRASH_ICON, 'Delete selected element', removeSelected),
-      addButton(CHECK_ICON, 'Done editing figure', () => {
-        ctx.setFigureEditing(null);
-      }),
     );
+
+    const footer = document.createElement('div');
+    footer.className = 'fig-edit-footer';
+    footer.addEventListener('pointerdown', (event) => event.stopPropagation());
+
     props = document.createElement('div');
     props.className = 'fig-props';
     props.hidden = true;
     props.addEventListener('pointerdown', (event) => event.stopPropagation());
-    view.append(toolbar, props);
+
+    const acceptBtn = document.createElement('button');
+    acceptBtn.type = 'button';
+    acceptBtn.className = 'fig-accept-button';
+    acceptBtn.title = 'Done editing figure';
+    acceptBtn.setAttribute('aria-label', 'Done editing figure');
+    acceptBtn.innerHTML = `${CHECK_ICON}<span>Accept edits</span><kbd class="fig-accept-kbd">Esc</kbd>`;
+    acceptBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      ctx.setFigureEditing(null);
+    });
+
+    footer.append(props, acceptBtn);
+    view.append(toolbar, footer);
+
+    const docScroll = document.getElementById('doc-scroll');
+    const positionFloatingChrome = (): void => {
+      if (!view.isConnected) return;
+      const rect = view.getBoundingClientRect();
+      const scrollRect = docScroll?.getBoundingClientRect();
+      const minTop = (scrollRect?.top ?? 44) + 8;
+      const maxBottom = (scrollRect?.bottom ?? window.innerHeight) - 8;
+      const toolbarH = toolbar.offsetHeight || 38;
+      const footerH = footer.offsetHeight || 36;
+      const topY = Math.max(minTop, rect.top - toolbarH - 10);
+      const bottomY = Math.min(maxBottom - footerH, rect.bottom + 10);
+
+      toolbar.style.left = `${Math.round(rect.left)}px`;
+      toolbar.style.top = `${Math.round(topY)}px`;
+      toolbar.style.maxWidth = `${Math.max(280, Math.round(rect.width))}px`;
+
+      footer.style.left = `${Math.round(rect.left)}px`;
+      footer.style.top = `${Math.round(bottomY)}px`;
+      footer.style.width = `${Math.round(rect.width)}px`;
+    };
+
+    const onScrollOrResize = (): void => {
+      if (!view.isConnected) {
+        cleanup();
+        return;
+      }
+      closeShapeMenu();
+      positionFloatingChrome();
+    };
+
+    const onWindowPointerDown = (event: PointerEvent): void => {
+      if (!view.isConnected) {
+        cleanup();
+        return;
+      }
+      if (!shapeMenu) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('.fig-shape-menu, .fig-shape-split')) return;
+      closeShapeMenu();
+    };
 
     const onKeyDown = (event: KeyboardEvent): void => {
       if (!view.isConnected) {
-        window.removeEventListener('keydown', onKeyDown);
+        cleanup();
+        return;
+      }
+      if (event.key === 'Escape') {
+        if (shapeMenu) {
+          closeShapeMenu();
+          event.preventDefault();
+          return;
+        }
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && active.isContentEditable) {
+          active.blur();
+          event.preventDefault();
+          return;
+        }
+        event.preventDefault();
+        ctx.setFigureEditing(null);
         return;
       }
       if (event.key !== 'Delete' && event.key !== 'Backspace') return;
@@ -715,12 +874,108 @@ export function renderFigure(block: FigureBlock, ctx: DocViewContext): HTMLEleme
       event.preventDefault();
       removeSelected();
     };
+
+    const cleanup = (): void => {
+      closeShapeMenu();
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onScrollOrResize);
+      window.removeEventListener('pointerdown', onWindowPointerDown, true);
+      docScroll?.removeEventListener('scroll', onScrollOrResize);
+    };
+
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onScrollOrResize);
+    window.addEventListener('pointerdown', onWindowPointerDown, true);
+    docScroll?.addEventListener('scroll', onScrollOrResize, { passive: true });
+    const stageObserver = new ResizeObserver(() => {
+      if (!view.isConnected) {
+        stageObserver.disconnect();
+        cleanup();
+        return;
+      }
+      positionFloatingChrome();
+    });
+    stageObserver.observe(stage);
+    requestAnimationFrame(positionFloatingChrome);
   }
 
   if (!editing) {
     const editButton = iconButton(PENCIL_ICON, 'Edit figure', () => ctx.setFigureEditing(block.id), 'ui-icon-button figure-edit-button');
-    view.append(editButton);
+    const resizeBadge = document.createElement('div');
+    resizeBadge.className = 'figure-resize-badge';
+    resizeBadge.hidden = true;
+
+    const makeResizeHandle = (side: 'left' | 'right') => {
+      const handle = document.createElement('div');
+      handle.className = `figure-resize-handle figure-resize-${side}`;
+      handle.title = 'Drag to resize figure relative to text width';
+      handle.setAttribute('aria-label', 'Resize figure');
+      handle.addEventListener('pointerdown', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        ctx.selectBlock(block.id);
+        const figureEl = view.closest<HTMLElement>('.figure-block');
+        const columnEl = figureEl?.parentElement;
+        if (!figureEl || !columnEl) return;
+        const columnWidth = columnEl.getBoundingClientRect().width;
+        if (columnWidth <= 0) return;
+        const startX = event.clientX;
+        const startScale = typeof block.scale === 'number'
+          ? block.scale
+          : block.width === 'wide' ? 115 : 100;
+        let currentScale = startScale;
+        const sign = side === 'right' ? 1 : -1;
+        view.classList.add('resizing');
+        resizeBadge.hidden = false;
+        resizeBadge.textContent = `${Math.round(currentScale)}%`;
+
+        const applyVisual = (pct: number) => {
+          if (pct <= 100) {
+            figureEl.style.width = pct === 100 ? '' : `${pct}%`;
+            figureEl.style.marginLeft = pct === 100 ? '' : 'auto';
+            figureEl.style.marginRight = pct === 100 ? '' : 'auto';
+          } else {
+            const extra = (pct - 100) / 2;
+            figureEl.style.width = `${pct}%`;
+            figureEl.style.marginLeft = `-${extra}%`;
+            figureEl.style.marginRight = `-${extra}%`;
+          }
+          fitScale();
+          resizeBadge.textContent = `${pct}%`;
+        };
+
+        const onMove = (moveEvent: PointerEvent) => {
+          // Since the figure is centred, dragging one edge by dx changes total width by 2*dx.
+          const dx = (moveEvent.clientX - startX) * sign;
+          const raw = startScale + ((2 * dx) / columnWidth) * 100;
+          const clamped = Math.max(25, Math.min(140, raw));
+          // Gently snap to common percentages (50, 75, 100, 115) when within 2%.
+          const snapped = [50, 75, 100, 115].find((preset) => Math.abs(clamped - preset) <= 2) ?? Math.round(clamped);
+          if (snapped !== currentScale) {
+            currentScale = snapped;
+            applyVisual(currentScale);
+          }
+        };
+        const onUp = () => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          view.classList.remove('resizing');
+          resizeBadge.hidden = true;
+          if (currentScale !== startScale) {
+            ctx.patchBlock(block.id, (current) => (
+              current.type === 'figure'
+                ? { ...current, scale: currentScale, width: currentScale > 100 ? 'wide' : 'column' }
+                : current
+            ), { render: true, history: true });
+          }
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+      });
+      return handle;
+    };
+
+    view.append(editButton, makeResizeHandle('left'), makeResizeHandle('right'), resizeBadge);
     stage.addEventListener('click', () => ctx.selectBlock(block.id));
   }
 

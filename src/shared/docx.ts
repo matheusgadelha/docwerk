@@ -387,7 +387,10 @@ class DocumentBuilder {
     const margins = this.doc.page.margins;
     const maxWidthPx = size.w - margins.left - margins.right;
     const maxHeightPx = (size.h - margins.top - margins.bottom) * 0.82;
-    let widthPx = maxWidthPx;
+    const scalePct = typeof block.scale === 'number' && Number.isFinite(block.scale)
+      ? Math.max(25, Math.min(140, block.scale))
+      : block.width === 'wide' ? 115 : 100;
+    let widthPx = Math.min(size.w - 36, maxWidthPx * (scalePct / 100));
     let heightPx = widthPx * (block.canvas.h / block.canvas.w);
     if (heightPx > maxHeightPx) {
       heightPx = maxHeightPx;

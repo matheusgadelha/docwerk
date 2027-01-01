@@ -6,6 +6,7 @@ import { docOutline } from '@shared/docRefs.js';
 import { citationLabel } from '@shared/docCitations.js';
 import type { DocApi, DocCollabHostResult, DocExportDocxInput, DocExportFigure, DocSessionState } from '@shared/docIpc.js';
 import { figureToSvg } from '@shared/docFigures.js';
+import { normalizeRowGroups, unstackBlock } from '@shared/docLayout.js';
 import { AgentPanel } from '../editor/agentPanel.js';
 import { AgentLinkCard } from '../editor/agentLinkCard.js';
 import { installAgentLink, setAgentLinkConnectRequest } from '../editor/agentLinkSession.js';
@@ -239,6 +240,36 @@ async function importImage(): Promise<string | null> {
   return result?.src ?? null;
 }
 
+function syncFigureFocusBackdrop(): void {
+  const existing = document.getElementById('fig-focus-backdrop');
+  if (!editingFigureId || !dir) {
+    existing?.remove();
+    return;
+  }
+  const backdrop = existing ?? document.createElement('div');
+  if (!existing) {
+    backdrop.id = 'fig-focus-backdrop';
+    backdrop.className = 'fig-focus-backdrop';
+    backdrop.addEventListener('pointerdown', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    backdrop.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      setFigureEditing(null);
+    });
+    document.body.append(backdrop);
+  }
+  const scrollRect = document.getElementById('doc-scroll')?.getBoundingClientRect();
+  if (scrollRect) {
+    backdrop.style.top = `${Math.round(scrollRect.top)}px`;
+    backdrop.style.left = `${Math.round(scrollRect.left)}px`;
+    backdrop.style.width = `${Math.round(scrollRect.width)}px`;
+    backdrop.style.height = `${Math.round(scrollRect.height)}px`;
+  }
+}
+
 function setFigureEditing(blockId: string | null): void {
   editingFigureId = blockId;
   if (blockId) selectedBlockId = blockId;
@@ -249,6 +280,8 @@ function duplicateBlock(block: DocBlock): void {
   const copy = structuredClone(block);
   copy.id = makeBlockId();
   delete copy.comments;
+  delete copy.rowGroup;
+  delete copy.colWeight;
   if (copy.type === 'figure') {
     copy.canvas.elements = copy.canvas.elements.map((element, index) => ({ ...element, id: `${element.id}-copy-${index}` }));
   }
@@ -266,6 +299,7 @@ function deleteBlock(blockId: string): void {
   if (editingFigureId === blockId) editingFigureId = null;
   transact((draft) => {
     draft.blocks = draft.blocks.filter((candidate) => candidate.id !== blockId);
+    normalizeRowGroups(draft);
   }, { focus: neighbor ? { blockId: neighbor.id } : undefined });
   selectedBlockId = neighbor?.id ?? null;
   if (selectedBlockId) selectBlock(selectedBlockId);
@@ -413,6 +447,7 @@ function loadState(state: DocSessionState | null): void {
   if (dir !== state.dir) stopCollabSession();
   dir = state.dir;
   doc = state.doc;
+  viewMode = doc.page.paginated === false ? 'flow' : 'pages';
   themeCss = state.themeCss;
   undoStack = [];
   redoStack = [];
@@ -425,6 +460,7 @@ function loadState(state: DocSessionState | null): void {
   applyTheme();
   agentPanel.setConnectCommand(dir);
   renderDoc();
+  renderToolbarState();
   docTitleEl.textContent = doc.title;
   document.title = `DocWerk — ${doc.title}`;
 }
@@ -512,6 +548,8 @@ function renderDoc(focus?: FocusRequest): void {
     renderWelcome();
     return;
   }
+  viewMode = doc.page.paginated === false ? 'flow' : 'pages';
+  renderToolbarState();
   const preservedFocus = focus ?? captureDocumentFocus(page);
   document.title = `DocWerk — ${doc.title}`;
   docTitleEl.textContent = doc.title;
@@ -532,6 +570,7 @@ function renderDoc(focus?: FocusRequest): void {
     applyCommentHighlights(page, doc, ctx);
   }
   markSelection();
+  syncFigureFocusBackdrop();
   renderRemotePresence();
   renderOutline();
   renderInspector();
@@ -552,14 +591,20 @@ function scheduleRepaginate(): void {
 }
 
 function setViewMode(mode: 'pages' | 'flow'): void {
-  if (viewMode === mode) return;
+  const paginated = mode === 'pages';
+  if (viewMode === mode && doc.page.paginated === paginated) return;
   viewMode = mode;
   const focus = captureDocumentFocus(page);
-  renderDoc(focus ?? undefined);
+  if (dir && doc.page.paginated !== paginated) {
+    transact((draft) => { draft.page.paginated = paginated; }, { focus: focus ?? undefined });
+  } else {
+    renderDoc(focus ?? undefined);
+  }
   renderToolbarState();
 }
 
 function renderWelcome(): void {
+  syncFigureFocusBackdrop();
   page.hidden = false;
   page.classList.remove('pages-mode');
   page.classList.add('doc');
@@ -737,6 +782,17 @@ function renderInspector(): void {
   const section = inspectorSection(`Block · ${block.type}`);
   const actions = blockActions(block);
   section.append(actions);
+  if (block.rowGroup) {
+    const unstackBtn = document.createElement('button');
+    unstackBtn.type = 'button';
+    unstackBtn.className = 'insp-link-button insp-unstack-button';
+    unstackBtn.textContent = 'Move out of columns (full width)';
+    unstackBtn.title = 'Remove this block from its side-by-side column row';
+    unstackBtn.addEventListener('click', () => {
+      transact((draft) => { unstackBlock(draft, block.id); });
+    });
+    section.append(unstackBtn);
+  }
 
   switch (block.type) {
     case 'heading':
@@ -777,11 +833,80 @@ function renderInspector(): void {
     case 'code':
       section.append(checkField('Line numbers', block.lineNumbers, (checked) => updateBlock({ ...block, lineNumbers: checked })));
       break;
-    case 'figure':
+    case 'figure': {
       section.append(textField('Label', block.label ?? '', (value) => updateBlock({ ...block, label: value.trim() || undefined })));
-      section.append(selectField('Width', block.width, [
-        { value: 'column', label: 'Column width' }, { value: 'wide', label: 'Wide (into margins)' },
-      ], (value) => updateBlock({ ...block, width: value as 'column' | 'wide' })));
+      const currentScale = typeof block.scale === 'number'
+        ? Math.round(Math.max(25, Math.min(140, block.scale)))
+        : block.width === 'wide' ? 115 : 100;
+      const setScale = (nextScale: number, commitHistory: boolean) => {
+        const clamped = Math.round(Math.max(25, Math.min(140, nextScale)));
+        updateBlock({ ...block, scale: clamped, width: clamped > 100 ? 'wide' : 'column' }, { history: commitHistory });
+      };
+
+      const sizeBlock = document.createElement('div');
+      sizeBlock.className = 'insp-size-block';
+      const sizeHead = document.createElement('div');
+      sizeHead.className = 'insp-size-head';
+      const sizeLabel = document.createElement('span');
+      sizeLabel.className = 'insp-label';
+      sizeLabel.textContent = 'Size';
+      const sizeValue = document.createElement('span');
+      sizeValue.className = 'insp-size-value';
+      sizeValue.textContent = `${currentScale}%`;
+      sizeHead.append(sizeLabel, sizeValue);
+
+      const slider = document.createElement('input');
+      slider.type = 'range';
+      slider.className = 'insp-range';
+      slider.min = '25';
+      slider.max = '140';
+      slider.step = '1';
+      slider.value = String(currentScale);
+      slider.setAttribute('aria-label', 'Figure size percentage');
+      slider.addEventListener('input', () => {
+        const pct = Number(slider.value);
+        sizeValue.textContent = `${pct}%`;
+        const figEl = page.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(block.id)}"] .figure-block`);
+        if (figEl) {
+          if (pct <= 100) {
+            figEl.style.width = pct === 100 ? '' : `${pct}%`;
+            figEl.style.marginLeft = pct === 100 ? '' : 'auto';
+            figEl.style.marginRight = pct === 100 ? '' : 'auto';
+          } else {
+            const extra = (pct - 100) / 2;
+            figEl.style.width = `${pct}%`;
+            figEl.style.marginLeft = `-${extra}%`;
+            figEl.style.marginRight = `-${extra}%`;
+          }
+        }
+        presetRow.querySelectorAll<HTMLButtonElement>('.insp-size-preset').forEach((btn) => {
+          btn.classList.toggle('active', Number(btn.dataset.scale) === pct);
+        });
+      });
+      slider.addEventListener('change', () => setScale(Number(slider.value), true));
+
+      const presetRow = document.createElement('div');
+      presetRow.className = 'insp-size-presets';
+      const presets: Array<{ label: string; scale: number; title: string }> = [
+        { label: '50%', scale: 50, title: 'Half of text column width' },
+        { label: '75%', scale: 75, title: 'Three-quarters of text column width' },
+        { label: '100%', scale: 100, title: 'Full text column width' },
+        { label: 'Wide', scale: 115, title: 'Wider than text column (into margins)' },
+      ];
+      for (const preset of presets) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `insp-size-preset${currentScale === preset.scale ? ' active' : ''}`;
+        btn.dataset.scale = String(preset.scale);
+        btn.textContent = preset.label;
+        btn.title = preset.title;
+        btn.addEventListener('click', () => setScale(preset.scale, true));
+        presetRow.append(btn);
+      }
+
+      sizeBlock.append(sizeHead, slider, presetRow);
+      section.append(sizeBlock);
+
       section.append(numberField('Canvas width', block.canvas.w, (value) => updateBlock({
         ...block, canvas: { ...block.canvas, w: Math.max(100, value) },
       }), 100));
@@ -796,6 +921,7 @@ function renderInspector(): void {
         section.append(editRow);
       }
       break;
+    }
     case 'toc':
       section.append(textField('Title', block.title, (value) => updateBlock({ ...block, title: value || 'Contents' })));
       break;
@@ -906,6 +1032,7 @@ function renderDocumentInspector(): void {
       draft.authors = value.split(',').map((entry) => entry.trim()).filter(Boolean);
     })),
     textField('Date', doc.date ?? '', (value) => transact((draft) => { draft.date = value.trim() || undefined; })),
+    checkField('Paginate into pages', doc.page.paginated !== false, (checked) => setViewMode(checked ? 'pages' : 'flow')),
     selectField('Page size', typeof doc.page.size === 'string' ? doc.page.size : 'letter', [
       { value: 'letter', label: 'Letter (8.5 × 11 in)' }, { value: 'a4', label: 'A4 (210 × 297 mm)' },
     ], (value) => transact((draft) => { draft.page.size = value as 'letter' | 'a4'; })),
@@ -965,6 +1092,14 @@ const EXPORT_PAGE_CSS = `
 * { box-sizing: border-box; }
 body { margin: 0; background: #e9e6df; }
 #doc-page.pages-mode { display: flex; flex-direction: column; align-items: center; gap: 26px; padding: 24px 12px; }
+#doc-page.doc:not(.pages-mode) {
+  width: var(--page-width);
+  max-width: calc(100% - 24px);
+  margin: 24px auto;
+  padding: var(--margin-top) var(--margin-right) var(--margin-bottom) var(--margin-left);
+  border-radius: 2px;
+  box-shadow: 0 12px 40px rgb(0 0 0 / 16%);
+}
 .doc-sheet { position: relative; flex: none; overflow: hidden; border-radius: 2px; box-shadow: 0 12px 40px rgb(0 0 0 / 22%); -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 .doc-sheet .page-body { position: relative; display: flex; flex-direction: column; min-height: 0; }
 .page-flow { flex: 1 1 auto; min-height: 0; overflow: hidden; }
@@ -973,34 +1108,39 @@ body { margin: 0; background: #e9e6df; }
 .page-footnote { display: flex; gap: 6px; }
 .page-footnote-number { flex: none; font-weight: 600; }
 .page-number { position: absolute; right: 0; bottom: calc(var(--margin-bottom) * 0.38); left: 0; color: #7b8494; font-size: 11px; letter-spacing: 0.04em; text-align: center; }
-.doc-sheet .block { position: relative; display: flow-root; }
-.doc-sheet .heading-row > h1, .doc-sheet .heading-row > h2, .doc-sheet .heading-row > h3, .doc-sheet .heading-row > h4 { flex: 1; min-width: 0; }
-.doc-sheet .doc-list { margin: 12px 0; padding-left: 28px; }
-.doc-sheet .doc-list li { margin: 4px 0; }
-.doc-sheet .list-item-host { min-height: 1em; }
-.doc-sheet .callout-label { font-weight: 700; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; margin-bottom: 4px; }
-.doc-sheet .figure-block { margin: 24px 0; }
-.doc-sheet .figure-view { position: relative; }
-.doc-sheet .figure-stage { position: relative; width: 100%; overflow: hidden; border-radius: 14px; }
-.doc-sheet .figure-canvas { position: absolute; left: 0; top: 0; transform-origin: top left; overflow: hidden; }
-.doc-sheet .fig-el { position: absolute; user-select: none; }
-.doc-sheet .fig-el svg { pointer-events: none; }
-.doc-sheet .code-block { margin: 18px 0; border-radius: 12px; overflow: hidden; background: #111827; }
-.doc-sheet .code-export-lang { display: block; padding: 6px 10px; background: #0b1220; border-bottom: 1px solid rgba(148, 163, 184, 0.14); color: #94a3b8; font: 500 11px ui-monospace, Menlo, monospace; }
-.doc-sheet .code-export { margin: 0; padding: 14px 16px; overflow: visible; border-radius: 0; background: #111827; color: #e5e7eb; font: 13.5px/1.55 "SF Mono", ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; }
-.doc-sheet .math-export { padding: 12px; text-align: center; font: italic 16px/1.5 Georgia, serif; }
-.doc-sheet .caption-number { font-weight: 600; }
-.doc-sheet .figure-caption, .doc-sheet .table-caption { margin-top: 8px; color: #5c6475; font-size: 13.5px; line-height: 1.45; }
-.doc-sheet .code-caption { padding: 6px 16px 10px; color: #94a3b8; font-size: 12px; }
-.doc-sheet .heading-row { display: flex; align-items: baseline; gap: 10px; }
-.doc-sheet .heading-number { flex: 0 0 auto; min-width: 2.2em; color: #a89c83; font: 500 0.62em/1.2 ui-monospace, monospace; text-align: right; }
-.doc-sheet .toc a { display: flex; align-items: baseline; gap: 8px; }
-.doc-sheet .toc-entry-title { flex: 1; min-width: 0; }
-.doc-sheet .toc-page { flex: none; font-variant-numeric: tabular-nums; }
+.doc .block { position: relative; display: flow-root; }
+.doc .doc-row { display: flex; align-items: flex-start; gap: 18px; margin: 12px 0; }
+.doc .doc-row-col { min-width: 0; }
+.doc .doc-row-col .figure-block, .doc .doc-row-col .table-figure { margin-top: 0; margin-bottom: 0; }
+.doc .heading-row > h1, .doc .heading-row > h2, .doc .heading-row > h3, .doc .heading-row > h4 { flex: 1; min-width: 0; }
+.doc .doc-list { margin: 12px 0; padding-left: 28px; }
+.doc .doc-list li { margin: 4px 0; }
+.doc .list-item-host { min-height: 1em; }
+.doc .callout-label { font-weight: 700; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; margin-bottom: 4px; }
+.doc .figure-block { margin: 24px 0; }
+.doc .figure-view { position: relative; }
+.doc .figure-stage { position: relative; width: 100%; overflow: hidden; border-radius: 14px; }
+.doc .figure-canvas { position: absolute; left: 0; top: 0; transform-origin: top left; overflow: hidden; }
+.doc .fig-el { position: absolute; user-select: none; }
+.doc .fig-el svg { pointer-events: none; }
+.doc .code-block { margin: 18px 0; border-radius: 12px; overflow: hidden; background: #111827; }
+.doc .code-export-lang { display: block; padding: 6px 10px; background: #0b1220; border-bottom: 1px solid rgba(148, 163, 184, 0.14); color: #94a3b8; font: 500 11px ui-monospace, Menlo, monospace; }
+.doc .code-export { margin: 0; padding: 14px 16px; overflow: visible; border-radius: 0; background: #111827; color: #e5e7eb; font: 13.5px/1.55 "SF Mono", ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; }
+.doc .math-export { padding: 12px; text-align: center; font: italic 16px/1.5 Georgia, serif; }
+.doc .caption-number { font-weight: 600; }
+.doc .figure-caption, .doc .table-caption { margin-top: 8px; color: #5c6475; font-size: 13.5px; line-height: 1.45; }
+.doc .code-caption { padding: 6px 16px 10px; color: #94a3b8; font-size: 12px; }
+.doc .heading-row { display: flex; align-items: baseline; gap: 10px; }
+.doc .heading-number { flex: 0 0 auto; min-width: 2.2em; color: #a89c83; font: 500 0.62em/1.2 ui-monospace, monospace; text-align: right; }
+.doc .toc a { display: flex; align-items: baseline; gap: 8px; }
+.doc .toc-entry-title { flex: 1; min-width: 0; }
+.doc .toc-page { flex: none; font-variant-numeric: tabular-nums; }
+.doc-endnotes { margin-top: 32px; padding-top: 12px; border-top: 1px solid rgb(20 24 33 / 18%); color: #4b5565; font-size: 12px; line-height: 1.48; }
 @media print {
   @page { margin: 0; }
   body { background: #fff; }
   #doc-page.pages-mode { display: block; padding: 0; }
+  #doc-page.doc:not(.pages-mode) { width: auto; max-width: none; margin: 0; box-shadow: none; }
   .doc-sheet { margin: 0 auto; border-radius: 0; box-shadow: none; break-after: page; page-break-after: always; }
   .doc-sheet:last-child { break-after: auto; page-break-after: always; }
 }
@@ -1069,7 +1209,7 @@ async function collectFigureImages(): Promise<Record<string, DocExportFigure>> {
 
 function buildStandaloneHtml(): string {
   const clone = page.cloneNode(true) as HTMLElement;
-  clone.querySelectorAll('.block-gutter, .figure-edit-button, .fig-toolbar, .fig-props, .fig-handle, .fig-port, .fig-overlays, .figure-label, .comments-popover').forEach((node) => node.remove());
+  clone.querySelectorAll('.block-gutter, .doc-row-divider, .figure-edit-button, .figure-resize-handle, .figure-resize-badge, .fig-toolbar, .fig-shape-menu, .fig-edit-footer, .fig-focus-backdrop, .fig-props, .fig-handle, .fig-port, .fig-overlays, .figure-label, .comments-popover').forEach((node) => node.remove());
   clone.querySelectorAll('mark.comment-highlight').forEach((mark) => mark.replaceWith(...[...mark.childNodes]));
   clone.querySelectorAll<HTMLElement>('[contenteditable]').forEach((node) => {
     node.removeAttribute('contenteditable');
@@ -1121,7 +1261,7 @@ function buildStandaloneHtml(): string {
 <title>${escapeStaticTitle(doc.title)}</title>
 <style>
 ${variables}
-@page { size: ${pageCssSize(doc.page)}; margin: 0; }
+${viewMode === 'pages' ? `@page { size: ${pageCssSize(doc.page)}; margin: 0; }` : ''}
 ${EXPORT_PAGE_CSS}
 ${themeCss}
 </style>
@@ -1151,7 +1291,6 @@ async function exportDocx(): Promise<void> {
 }
 
 async function exportHtml(): Promise<void> {
-  ensurePagesLayout();
   setStatusMessage('Preparing HTML export…', 60000);
   try {
     const html = buildStandaloneHtml();

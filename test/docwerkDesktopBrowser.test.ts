@@ -374,6 +374,7 @@ describe.skipIf(!electronBinary)('DocWerk desktop editor', () => {
     if (fnPitch && !String(fnPitch.html).includes('data-footnote')) {
       fnPitch.html = `${fnPitch.html}<sup data-footnote="Test endnote in Flow mode"></sup>`;
       await saveDocFolder(docDir, parseDoc(footnotesDoc));
+      await eventually(async () => page.evaluate<number>(`document.querySelectorAll('sup[data-footnote]').length`), 'injected footnote did not reload', (n: number) => n >= 1);
     }
     await page.evaluate(`document.querySelector('.view-toggle-button[data-view-mode="flow"]').click()`);
     await eventually(async () => (await readDoc()).page?.paginated, 'paginated=false not saved', (v: boolean) => v === false);
